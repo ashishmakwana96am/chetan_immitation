@@ -123,18 +123,31 @@ class ProductCreationService
         }
 
         $subCategoryId = null;
-        if ($group['sub_category_name'] !== '') {
-            $subCategory = SubCategory::withTrashed()->firstOrCreate(
-                ['category_id' => $category->id, 'name' => $group['sub_category_name']],
-                ['slug' => generate_slug(SubCategory::class, $group['sub_category_name']), 'status' => 1, 'created_by' => $userId]
-            );
-            if ($subCategory->wasRecentlyCreated) {
-                $summary['sub_categories_created'] = ($summary['sub_categories_created'] ?? 0) + 1;
+        $subCategory = null;
+        if (!empty($group['sub_category_name'])) {
+            $trimmedSubName = trim($group['sub_category_name']);
+            if ($trimmedSubName !== '') {
+                $subCategory = SubCategory::withTrashed()
+                    ->where('category_id', $category->id)
+                    ->whereRaw('LOWER(TRIM(name)) = ?', [mb_strtolower($trimmedSubName)])
+                    ->first();
+
+                if (!$subCategory) {
+                    $subCategory = SubCategory::create([
+                        'category_id' => $category->id,
+                        'name'        => $trimmedSubName,
+                        'slug'        => generate_slug(SubCategory::class, $trimmedSubName),
+                        'status'      => 1,
+                        'created_by'  => $userId,
+                    ]);
+                    if (isset($summary['sub_categories_created'])) {
+                        $summary['sub_categories_created'] = ($summary['sub_categories_created'] ?? 0) + 1;
+                    }
+                } elseif ($subCategory->trashed()) {
+                    $subCategory->restore();
+                }
+                $subCategoryId = $subCategory->id;
             }
-            if ($subCategory->trashed()) {
-                $subCategory->restore();
-            }
-            $subCategoryId = $subCategory->id;
         }
 
         $collectionIds = [];
@@ -209,6 +222,20 @@ class ProductCreationService
         $defaultInfo = '<ul><li>Premium Quality Brass</li><li>Silver Tone Finish</li><li>Studded with American Diamonds</li><li>Adjustable Chain</li><li>Lightweight Design</li><li>Comfortable for Daily Wear</li><li>Tarnish Resistant Finish</li><li>Elegant Party Wear Bracelet</li></ul>';
         $defaultHighlights = '<p>✓ Premium Finish</p><p>✓ Adjustable Size</p><p>✓ Lightweight</p><p>✓ Skin Friendly</p><p>✓ Anti Tarnish</p><p>✓ Sparkling American Diamonds</p><p>✓ Luxury Look</p><p>✓ Perfect Gift</p>';
 
+        $hasText = fn ($val) => is_string($val) && trim(strip_tags($val)) !== '';
+
+        $description = ($hasText($group['description'] ?? null))
+            ? trim($group['description'])
+            : (($subCategory && $hasText($subCategory->description)) ? $subCategory->description : $defaultDescription);
+
+        $additionalInfo = ($hasText($group['additional_information'] ?? null))
+            ? trim($group['additional_information'])
+            : (($subCategory && $hasText($subCategory->additional_information)) ? $subCategory->additional_information : $defaultInfo);
+
+        $productHighlights = ($hasText($group['product_highlights'] ?? null))
+            ? trim($group['product_highlights'])
+            : (($subCategory && $hasText($subCategory->product_highlights)) ? $subCategory->product_highlights : $defaultHighlights);
+
         $product = Product::create([
             'name'                   => $group['product_name'],
             'slug'                   => generate_slug(Product::class, $group['product_name']),
@@ -217,9 +244,9 @@ class ProductCreationService
             'collection_id'          => $collectionId,
             'barcode'                => $group['barcode'],
             'product_code'           => $code,
-            'description'            => $defaultDescription,
-            'additional_information' => $defaultInfo,
-            'product_highlights'     => $defaultHighlights,
+            'description'            => $description,
+            'additional_information' => $additionalInfo,
+            'product_highlights'     => $productHighlights,
             'purchase_price'         => $purchasePrice,
             'sale_price'             => $salePrice,
             'mrp'                    => $mrp,
@@ -265,18 +292,31 @@ class ProductCreationService
         }
 
         $subCategoryId = null;
-        if ($group['sub_category_name'] !== '') {
-            $subCategory = SubCategory::withTrashed()->firstOrCreate(
-                ['category_id' => $category->id, 'name' => $group['sub_category_name']],
-                ['slug' => generate_slug(SubCategory::class, $group['sub_category_name']), 'status' => 1, 'created_by' => $userId]
-            );
-            if ($subCategory->wasRecentlyCreated) {
-                $summary['sub_categories_created'] = ($summary['sub_categories_created'] ?? 0) + 1;
+        $subCategory = null;
+        if (!empty($group['sub_category_name'])) {
+            $trimmedSubName = trim($group['sub_category_name']);
+            if ($trimmedSubName !== '') {
+                $subCategory = SubCategory::withTrashed()
+                    ->where('category_id', $category->id)
+                    ->whereRaw('LOWER(TRIM(name)) = ?', [mb_strtolower($trimmedSubName)])
+                    ->first();
+
+                if (!$subCategory) {
+                    $subCategory = SubCategory::create([
+                        'category_id' => $category->id,
+                        'name'        => $trimmedSubName,
+                        'slug'        => generate_slug(SubCategory::class, $trimmedSubName),
+                        'status'      => 1,
+                        'created_by'  => $userId,
+                    ]);
+                    if (isset($summary['sub_categories_created'])) {
+                        $summary['sub_categories_created'] = ($summary['sub_categories_created'] ?? 0) + 1;
+                    }
+                } elseif ($subCategory->trashed()) {
+                    $subCategory->restore();
+                }
+                $subCategoryId = $subCategory->id;
             }
-            if ($subCategory->trashed()) {
-                $subCategory->restore();
-            }
-            $subCategoryId = $subCategory->id;
         }
 
         $collectionIds = [];
@@ -353,6 +393,11 @@ class ProductCreationService
         $oldType = $product->type;
         $newType = $group['product_type'];
 
+        $hasText = fn ($val) => is_string($val) && trim(strip_tags($val)) !== '';
+        $defaultDescription = '<p>Classic Silver Tone Adjustable Tennis Bracelet crafted with premium brass and sparkling American Diamonds. Lightweight, skin-friendly and perfect for everyday wear as well as weddings, parties and festive occasions. Elegant finish with an adjustable chain ensures a comfortable fit for every wrist.</p>';
+        $defaultInfo = '<ul><li>Premium Quality Brass</li><li>Silver Tone Finish</li><li>Studded with American Diamonds</li><li>Adjustable Chain</li><li>Lightweight Design</li><li>Comfortable for Daily Wear</li><li>Tarnish Resistant Finish</li><li>Elegant Party Wear Bracelet</li></ul>';
+        $defaultHighlights = '<p>✓ Premium Finish</p><p>✓ Adjustable Size</p><p>✓ Lightweight</p><p>✓ Skin Friendly</p><p>✓ Anti Tarnish</p><p>✓ Sparkling American Diamonds</p><p>✓ Luxury Look</p><p>✓ Perfect Gift</p>';
+
         $updateData = [
             'name'                   => $group['product_name'],
             'category_id'            => $category->id,
@@ -367,6 +412,24 @@ class ProductCreationService
         ];
         if ($collectionId) {
             $updateData['collection_id'] = $collectionId;
+        }
+
+        if ($hasText($group['description'] ?? null)) {
+            $updateData['description'] = trim($group['description']);
+        } elseif (!$hasText($product->description)) {
+            $updateData['description'] = ($subCategory && $hasText($subCategory->description)) ? $subCategory->description : $defaultDescription;
+        }
+
+        if ($hasText($group['additional_information'] ?? null)) {
+            $updateData['additional_information'] = trim($group['additional_information']);
+        } elseif (!$hasText($product->additional_information)) {
+            $updateData['additional_information'] = ($subCategory && $hasText($subCategory->additional_information)) ? $subCategory->additional_information : $defaultInfo;
+        }
+
+        if ($hasText($group['product_highlights'] ?? null)) {
+            $updateData['product_highlights'] = trim($group['product_highlights']);
+        } elseif (!$hasText($product->product_highlights)) {
+            $updateData['product_highlights'] = ($subCategory && $hasText($subCategory->product_highlights)) ? $subCategory->product_highlights : $defaultHighlights;
         }
 
         $product->update($updateData);

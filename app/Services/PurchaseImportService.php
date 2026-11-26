@@ -344,6 +344,16 @@ class PurchaseImportService
             'collectionshortname'    => 'collection',
             'collectionshort'        => 'collection',
             'collectioncode'         => 'collection',
+            'description'            => 'description',
+            'desc'                   => 'description',
+            'additionalinformation'  => 'additional_information',
+            'additionalinfo'         => 'additional_information',
+            'information'            => 'additional_information',
+            'info'                   => 'additional_information',
+            'producthighlights'      => 'product_highlights',
+            'producthighlight'       => 'product_highlights',
+            'highlights'             => 'product_highlights',
+            'highlight'              => 'product_highlights',
         ];
 
         $normalized = [];
@@ -406,6 +416,9 @@ class PurchaseImportService
                     'pair_product'        => $this->toBool($row['pair_product'] ?? ''),
                     'pair_sizes'          => trim($row['pair_sizes'] ?? ''),
                     'product_type'        => in_array(strtolower(trim($row['product_type'] ?? 'n')), ['variable', 'v']) ? 'variable' : 'normal',
+                    'description'         => trim($row['description'] ?? ''),
+                    'additional_information' => trim($row['additional_information'] ?? ''),
+                    'product_highlights'  => trim($row['product_highlights'] ?? ''),
                     'rows'                => [],
                 ];
             }
