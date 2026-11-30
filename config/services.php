@@ -49,4 +49,13 @@ return [
         'key' => env('PEXELS_API_KEY'),
     ],
 
+    'whatsapp' => [
+        'access_token' => env('WHATSAPP_CLOUD_ACCESS_TOKEN'),
+        'phone_number_id' => env('WHATSAPP_CLOUD_PHONE_NUMBER_ID', '3168434073434752'),
+        'api_version' => env('WHATSAPP_CLOUD_API_VERSION', 'v25.0'),
+        'sales_invoice_template' => env('WHATSAPP_CLOUD_SALES_INVOICE_TEMPLATE', 'sales_invoice'),
+        'template_language' => env('WHATSAPP_CLOUD_TEMPLATE_LANGUAGE', 'en'),
+        'webhook_verify_token' => env('WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN', 'chetan_immitation_wa_webhook_token'),
+    ],
+
 ];

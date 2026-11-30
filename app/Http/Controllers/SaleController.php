@@ -20,6 +20,7 @@ use App\Models\Setting;
 use App\Models\State;
 use App\Services\ActivityLogger;
 use App\Services\PurchaseBatchService;
+use App\Services\WhatsAppCloudService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -779,7 +780,8 @@ class SaleController extends Controller
     }
 
     if ($request->boolean('send_whatsapp') || $request->input('send_whatsapp') == '1') {
-        $this->generateAndStoreThermalPdf($order);
+        $pdfPath = $this->generateAndStoreThermalPdf($order);
+        app(WhatsAppCloudService::class)->sendSalesInvoice($order, $pdfPath);
     }
 
     return response()->json(['status' => 'success', 'message' => 'Sale created successfully.', 'id' => $order->id]);
@@ -1746,7 +1748,8 @@ class SaleController extends Controller
         }
 
         if ($request->boolean('send_whatsapp') || $request->input('send_whatsapp') == '1') {
-            $this->generateAndStoreThermalPdf($sale);
+            $pdfPath = $this->generateAndStoreThermalPdf($sale);
+            app(WhatsAppCloudService::class)->sendSalesInvoice($sale, $pdfPath);
         }
 
         return response()->json(['status' => 'success', 'message' => 'Sale updated successfully.', 'id' => $sale->id]);

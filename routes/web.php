@@ -48,6 +48,7 @@ use App\Http\Controllers\Website\ProductReviewController as WebsiteProductReview
 use App\Http\Controllers\Website\ProfileController as WebsiteProfileController;
 use App\Http\Controllers\WebsiteContentController;
 use App\Http\Controllers\WishlistController;
+use App\Http\Controllers\WhatsAppWebhookController;
 use App\Models\Setting;
 use Illuminate\Support\Facades\Route;
 
@@ -467,3 +468,6 @@ Route::get('/robots.txt', function () {
 
     return response($content, 200)->header('Content-Type', 'text/plain');
 });
+
+Route::match(['get', 'post'], 'webhook/whatsapp', [WhatsAppWebhookController::class, 'handle'])->name('webhook.whatsapp');
+
