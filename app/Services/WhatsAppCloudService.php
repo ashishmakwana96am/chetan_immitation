@@ -69,8 +69,7 @@ class WhatsAppCloudService
             $amount = (float)($sale->final_amount ?? $sale->total_amount ?? 0);
             $amountText = (round($amount) == $amount) ? (string)round($amount) : number_format($amount, 2, '.', '');
 
-            $safeOrderNo = str_replace(['/', '\\'], '-', (string)$sale->order_no);
-            $documentFileName = 'Invoice-' . $safeOrderNo . '.pdf';
+            $documentFileName = 'Invoice.pdf';
 
             $mediaUploadUrl = "https://graph.facebook.com/{$apiVersion}/{$phoneNumberId}/media";
             $mediaResponse = Http::withToken($token)
@@ -143,11 +142,23 @@ class WhatsAppCloudService
                 ],
             ];
 
+            Log::channel('whatsapp')->info("Calling Meta WhatsApp Messages API for order {$sale->order_no}", [
+                'url' => $messagesUrl,
+                'payload' => $messagePayload,
+            ]);
+
             $messageResponse = Http::withToken($token)
                 ->withHeaders([
                     'Content-Type' => 'application/json',
                 ])
                 ->post($messagesUrl, $messagePayload);
+
+            $responseBody = $messageResponse->json() ?? $messageResponse->body();
+            Log::channel('whatsapp')->info("Meta WhatsApp API response for order {$sale->order_no}", [
+                'url' => $messagesUrl,
+                'status_code' => $messageResponse->status(),
+                'response' => $responseBody,
+            ]);
 
             if (!$messageResponse->successful()) {
                 $errJson = $messageResponse->json('error');
@@ -161,7 +172,8 @@ class WhatsAppCloudService
                 }
 
                 Log::channel('whatsapp')->error("WhatsApp message send failed for order {$sale->order_no}: {$detailStr}", [
-                    'response' => $messageResponse->json() ?? $messageResponse->body(),
+                    'url' => $messagesUrl,
+                    'response' => $responseBody,
                 ]);
                 return [
                     'success' => false,
@@ -170,17 +182,21 @@ class WhatsAppCloudService
             }
 
             $messageId = $messageResponse->json('messages.0.id');
-            Log::channel('whatsapp')->info("WhatsApp invoice sent for order {$sale->order_no}", [
+            $messageStatus = $messageResponse->json('messages.0.message_status');
+            Log::channel('whatsapp')->info("WhatsApp invoice sent successfully for order {$sale->order_no}", [
+                'url' => $messagesUrl,
                 'recipient' => $recipientPhone,
                 'media_id' => $mediaId,
                 'message_id' => $messageId,
+                'message_status' => $messageStatus,
             ]);
 
             return [
                 'success' => true,
                 'media_id' => $mediaId,
                 'message_id' => $messageId,
-                'response' => $messageResponse->json(),
+                'message_status' => $messageStatus,
+                'response' => $responseBody,
             ];
         } catch (\Throwable $e) {
             Log::channel('whatsapp')->error("WhatsAppCloudService exception for order {$sale->order_no}: " . $e->getMessage(), [
