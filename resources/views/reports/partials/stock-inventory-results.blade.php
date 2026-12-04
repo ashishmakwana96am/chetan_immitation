@@ -134,12 +134,18 @@
                 <input type="text" name="to_date" class="form-control flatpickr" value="{{ $toDate }}" placeholder="DD-MM-YYYY" />
             </div>
             <div class="col-md-3">
-                <label class="form-label">Filter by Category</label>
+                <label for="filterCategory" class="form-label">Filter by Category</label>
                 <select id="filterCategory" class="form-select">
                     <option value="">All Categories</option>
                     @foreach($categories as $category)
                         <option value="{{ $category->id }}">{{ $category->name }}</option>
                     @endforeach
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label for="filterSubCategory" class="form-label">Filter by Subcategory</label>
+                <select id="filterSubCategory" class="form-select" disabled>
+                    <option value="">All Subcategories</option>
                 </select>
             </div>
             @if(!$isRestricted && $locations->count() > 1)
