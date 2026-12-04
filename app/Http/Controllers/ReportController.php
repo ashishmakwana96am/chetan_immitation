@@ -314,6 +314,12 @@ class ReportController extends Controller
             $locations = Location::where('status', 1)->orderBy('name')->get();
         }
         $categories = Category::where('status', 1)->orderBy('name')->get();
+        $subCategoriesByCategory = SubCategory::where('status', SubCategory::STATUS_ACTIVE)
+            ->whereIn('category_id', $categories->modelKeys())
+            ->orderBy('name')
+            ->get(['id', 'category_id', 'name'])
+            ->groupBy('category_id')
+            ->map(fn ($subCategories) => $subCategories->map->only(['id', 'name']));
 
         $activeProductCount = Product::where('status', 1)->count();
         $soldoutProductCount = Product::where('status', 1)
@@ -372,6 +378,7 @@ class ReportController extends Controller
         return view('reports.stock-inventory', [
             'locations' => $locations,
             'categories' => $categories,
+            'subCategoriesByCategory' => $subCategoriesByCategory,
             'attributes' => $attributes,
             'activeProductCount' => $activeProductCount,
             'soldoutProductCount' => $soldoutProductCount,
@@ -397,6 +404,7 @@ class ReportController extends Controller
         [$lastPurchaseExprSql, $lastPurchaseExprBindings] = $this->lastPurchaseSubquery();
 
         $categoryId = $request->input('category_id');
+        $subCategoryId = $request->integer('sub_category_id');
         $stockFilter = $request->input('stock');
         $attributeId = $request->integer('attribute_id');
         $attributeValueId = $request->integer('attribute_value_id');
@@ -409,7 +417,8 @@ class ReportController extends Controller
         $hasDateFilter = $fromDate || $toDate;
 
         $query = Product::query()
-            ->when($categoryId, fn($q) => $q->where('category_id', $categoryId))
+            ->when($categoryId, fn($q) => $q->where('products.category_id', $categoryId))
+            ->when($subCategoryId, fn($q) => $q->where('products.sub_category_id', $subCategoryId))
             ->when($variantBarcode === null && $search !== null && $search !== '', function ($q) use ($search) {
                 $q->where(function ($sub) use ($search) {
                     $sub

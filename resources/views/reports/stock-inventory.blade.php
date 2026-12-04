@@ -58,10 +58,21 @@
         let table = null;
         const locationCount = {{ $locations->count() }};
         const locationIds = @json($locations->pluck('id'));
+        const subCategoriesByCategory = {{ Illuminate\Support\Js::from($subCategoriesByCategory) }};
         const attributeValues = {{ Illuminate\Support\Js::from($attributes->mapWithKeys(fn ($attribute) => [
             $attribute->id => $attribute->values->sortBy('value', SORT_NATURAL | SORT_FLAG_CASE)
                 ->map->only(['id', 'value'])->values(),
         ])) }};
+
+        $('#filterCategory').on('change', function () {
+            const subCategories = subCategoriesByCategory[this.value] || [];
+            const subCategorySelect = $('#filterSubCategory');
+            subCategorySelect.find('option:not([value=""])').remove();
+            subCategories.forEach(function (subCategory) {
+                subCategorySelect.append(new Option(subCategory.name, subCategory.id));
+            });
+            subCategorySelect.val('').prop('disabled', subCategories.length === 0).trigger('change');
+        });
 
         $('#filterAttribute').on('change', function () {
             const values = attributeValues[this.value] || [];
@@ -80,6 +91,7 @@
             }
             return {
                 category_id : $('#filterCategory').val() || '',
+                sub_category_id : $('#filterSubCategory').val() || '',
                 attribute_id : $('#filterAttribute').val() || '',
                 attribute_value_id : $('#filterAttributeValue').val() || '',
                 location_id : $('#filterLocation').val() || '',
