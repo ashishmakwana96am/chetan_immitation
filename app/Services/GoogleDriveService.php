@@ -62,6 +62,14 @@ class GoogleDriveService
     }
 
     /**
+     * Whether a Google Drive account is connected with a usable token.
+     */
+    public function isConnected(): bool
+    {
+        return $this->service !== null;
+    }
+
+    /**
      * Get the Google Client instance (useful for OAuth flow in Controller).
      */
     public function getClient(): GoogleClient
