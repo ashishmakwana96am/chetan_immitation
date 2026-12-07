@@ -8,8 +8,8 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::command('backup:google-drive')
+Schedule::call(fn () => Artisan::call('backup:google-drive'))
+    ->name('backup:google-drive')
     ->dailyAt('20:00')
     ->timezone('Asia/Kolkata')
-    ->withoutOverlapping(60)
-    ->runInBackground();
+    ->withoutOverlapping(60);
