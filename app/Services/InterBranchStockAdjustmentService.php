@@ -156,6 +156,7 @@ class InterBranchStockAdjustmentService
         $billTotal = PurchaseStockService::calculatePurchaseBillTotal($bill);
         $manualPaid = (float) $bill->payments()->whereNull('stock_return_bill_id')->sum('amount');
         $available = max(0.0, round($billTotal - $manualPaid, 2));
+        $linkedBills = [];
 
         foreach ($offsets as $otherId => $payments) {
             $other = PurchaseBill::find($otherId);
@@ -189,10 +190,18 @@ class InterBranchStockAdjustmentService
             $available = round($available - $amount, 2);
             if ($other) {
                 self::recalculateBillPaymentStatus($other);
+                $linkedBills[] = $other;
             }
         }
 
         self::recalculateBillPaymentStatus($bill);
+
+        foreach (array_merge([$bill], $linkedBills) as $pending) {
+            $pending->refresh();
+            if ($pending->payment_status !== PurchaseBill::PAYMENT_STATUS_PAID) {
+                self::adjustPendingBalances($pending);
+            }
+        }
     }
 
     public static function handleBillDeletion(PurchaseBill $bill): void
