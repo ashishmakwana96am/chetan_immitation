@@ -8,9 +8,9 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\PurchaseBill;
 use App\Models\PurchaseBillItem;
-use App\Models\LocationBalance;
-use App\Models\LocationBalanceTransaction;
 use App\Services\ActivityLogger;
+use App\Services\InterBranchStockAdjustmentService;
+use App\Services\PurchaseBillLedgerService;
 use App\Services\PurchaseBatchService;
 use App\Services\PurchaseStockService;
 use App\Services\ReportExportService;
@@ -487,11 +487,13 @@ class PurchaseBillController extends Controller
                     'custom_sizes' => $product->custom_sizes ?? [],
                     'variants' => $product->variants->map(fn($v) => [
                         'id' => $v->id,
+                        'barcode' => $v->barcode,
                         'attr_name' => $v->attributeValue->attribute->name ?? 'Attribute',
                         'value_name' => $v->attributeValue->value ?? '',
                         'sale_price' => (float) ($v->sale_price ?? $product->sale_price),
                         'purchase_price' => (float) ($v->purchase_price ?? $product->purchase_price),
                     ])->values()->toArray(),
+                    'stock_by_location' => $product->getVariantStock() ?: $product->inventories->pluck('quantity', 'location_id')->all(),
                 ] : null,
             ];
         })->values();
@@ -562,6 +564,8 @@ class PurchaseBillController extends Controller
         }
 
         DB::transaction(function () use ($request, $fromLocation, $purchaseBill, $isAccepted) {
+            PurchaseBill::whereKey($purchaseBill->id)->lockForUpdate()->firstOrFail();
+            $purchaseBill->refresh();
             $oldItems = $purchaseBill->items()->get();
             $oldItemsSnapshot = $oldItems->map(function ($item) {
                 return [
@@ -669,10 +673,6 @@ class PurchaseBillController extends Controller
                         PurchaseBatchService::addBatchStock($oldFromLocId, $pId, $vId, null, $price, (float) $qty);
                         PurchaseBatchService::syncProductBatchStocks($oldToLocId, $pId, $vId);
                         PurchaseBatchService::syncProductBatchStocks($oldFromLocId, $pId, $vId);
-                    }
-
-                    if ((float) ($purchaseBill->paid_amount ?? 0) > 0) {
-                        $this->applyLocationBalanceTransfer($purchaseBill, (float) $purchaseBill->paid_amount, true);
                     }
 
                     foreach ($normalizedNewItems as $ni) {
@@ -822,7 +822,7 @@ class PurchaseBillController extends Controller
                 'from_location_id' => $fromLocation->id,
                 'to_location_id' => $request->to_location_id,
                 'payment_method' => $request->payment_method,
-                'payment_status' => $request->payment_status ?? PurchaseBill::PAYMENT_STATUS_PENDING,
+                'payment_status' => $isAccepted ? $purchaseBill->payment_status : ($request->payment_status ?? PurchaseBill::PAYMENT_STATUS_PENDING),
                 'remarks' => $request->remarks,
             ];
             $oldFieldsSnapshot = $purchaseBill->only(array_keys($updateData));
@@ -890,44 +890,26 @@ class PurchaseBillController extends Controller
                 }
             }
 
-            if ($isAccepted) {
+            if ($isAccepted && ($itemsChanged || $branchChanged)) {
+                if ($branchChanged) {
+                    PurchaseBillLedgerService::moveToUpdatedBranches($purchaseBill);
+                }
                 $purchaseBill->load(['items.product', 'items.variant']);
                 [$newTotalAmount] = $this->purchaseBillTotals($purchaseBill);
                 $oldPaidAmount = (float) ($purchaseBill->paid_amount ?? 0);
 
-                if ($branchChanged) {
-                    if ($purchaseBill->payment_status == PurchaseBill::PAYMENT_STATUS_PAID) {
-                        $this->applyLocationBalanceTransfer($purchaseBill, $newTotalAmount);
-                        $purchaseBill->update(['paid_amount' => $newTotalAmount]);
-                    } elseif ($purchaseBill->payment_status == PurchaseBill::PAYMENT_STATUS_PARTIAL) {
-                        $paid = min($oldPaidAmount, $newTotalAmount);
-                        if ($paid > 0) {
-                            $this->applyLocationBalanceTransfer($purchaseBill, $paid);
-                        }
-                        $purchaseBill->update([
-                            'paid_amount'    => $paid,
-                            'payment_status' => ($paid >= $newTotalAmount && $newTotalAmount > 0) ? PurchaseBill::PAYMENT_STATUS_PAID : PurchaseBill::PAYMENT_STATUS_PARTIAL,
-                        ]);
-                    }
+                $hasPayments = $purchaseBill->payments()->exists()
+                    || \App\Models\PurchaseBillPayment::where('stock_return_bill_id', $purchaseBill->id)->exists();
+                if ($hasPayments || $purchaseBill->payment_status != PurchaseBill::PAYMENT_STATUS_PAID) {
+                    InterBranchStockAdjustmentService::reconcileBill($purchaseBill);
                 } else {
-                    if ($purchaseBill->payment_status == PurchaseBill::PAYMENT_STATUS_PAID) {
-                        $diffAmount = round($newTotalAmount - $oldPaidAmount, 2);
-                        if ($diffAmount > 0) {
-                            $this->applyLocationBalanceTransfer($purchaseBill, $diffAmount);
-                        } elseif ($diffAmount < 0) {
-                            $this->applyLocationBalanceTransfer($purchaseBill, abs($diffAmount), true);
-                        }
-                        $purchaseBill->update(['paid_amount' => $newTotalAmount]);
-                    } elseif ($purchaseBill->payment_status == PurchaseBill::PAYMENT_STATUS_PARTIAL) {
-                        if ($oldPaidAmount > $newTotalAmount) {
-                            $excess = round($oldPaidAmount - $newTotalAmount, 2);
-                            $this->applyLocationBalanceTransfer($purchaseBill, $excess, true);
-                            $purchaseBill->update([
-                                'paid_amount'    => $newTotalAmount,
-                                'payment_status' => PurchaseBill::PAYMENT_STATUS_PAID,
-                            ]);
-                        }
+                    $diffAmount = round($newTotalAmount - $oldPaidAmount, 2);
+                    if ($diffAmount > 0) {
+                        PurchaseBillLedgerService::post($purchaseBill, $diffAmount);
+                    } elseif ($diffAmount < 0) {
+                        PurchaseBillLedgerService::reverse($purchaseBill, abs($diffAmount));
                     }
+                    $purchaseBill->update(['paid_amount' => $newTotalAmount]);
                 }
             }
 
@@ -1017,15 +999,10 @@ class PurchaseBillController extends Controller
                     PurchaseBatchService::syncProductBatchStocks($fromLocId, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null);
                 }
 
-                $paidAmount = (float) ($purchaseBill->paid_amount ?? 0);
-                if ($paidAmount > 0) {
-                    $this->applyLocationBalanceTransfer($purchaseBill, $paidAmount, true);
-                }
-                $purchaseBill->payments()->delete();
+                PurchaseBillLedgerService::reverse($purchaseBill);
             }
 
-            $purchaseBill->items()->delete();
-            $purchaseBill->delete();
+            InterBranchStockAdjustmentService::handleBillDeletion($purchaseBill);
 
             ActivityLogger::log(
                 'Purchase Bill',
@@ -1198,7 +1175,7 @@ class PurchaseBillController extends Controller
             'payments.createdBy',
             'items.product.primaryImage',
             'items.product.variants.attributeValue.attribute',
-            'items.variant.attributeValue.attribute',
+            'items.variant' => fn ($q) => $q->withTrashed()->with('attributeValue.attribute'),
         ]);
 
         foreach ($purchaseBill->items as $item) {
@@ -1318,8 +1295,15 @@ class PurchaseBillController extends Controller
                 PurchaseBatchService::syncProductBatchStocks((int)$purchaseBill->from_location_id, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null);
             }
 
-            if ($purchaseBill->payment_status == PurchaseBill::PAYMENT_STATUS_PAID) {
-                $this->applyLocationBalanceTransfer($purchaseBill, $totalAmount);
+            $adjustments = InterBranchStockAdjustmentService::adjustPendingBalances($purchaseBill);
+            if ($purchaseBill->payment_status == PurchaseBill::PAYMENT_STATUS_PAID && empty($adjustments) && $totalAmount > 0) {
+                $payment = $purchaseBill->payments()->create([
+                    'amount' => $totalAmount,
+                    'notes' => 'Manual Payment (Paid on Acceptance)',
+                    'created_by' => auth()->id(),
+                ]);
+                PurchaseBillLedgerService::post($purchaseBill, $totalAmount, $payment);
+                InterBranchStockAdjustmentService::recalculateBillPaymentStatus($purchaseBill);
             }
         });
 
@@ -1344,12 +1328,29 @@ class PurchaseBillController extends Controller
         $paidAmount = (float) ($purchaseBill->paid_amount ?? 0);
         $balanceDue = max(0.0, round($totalAmount - $paidAmount, 2));
 
-        $payments = $purchaseBill->payments()->with('createdBy')->get()->map(function ($payment) {
-            return [
-                'amount' => format_price($payment->amount),
-                'date'   => $payment->created_at->format('d M Y, h:i A'),
-            ];
-        });
+        $payments = $purchaseBill->payments()
+            ->with(['createdBy', 'stockReturnBill'])
+            ->orderBy('created_at', 'desc')
+            ->orderBy('id', 'desc')
+            ->get()
+            ->map(function ($payment) {
+                $note = $payment->notes;
+                if (!$note) {
+                    if ($payment->branch_balance_transfer_id) {
+                        $note = 'Balance Transfer';
+                    } elseif ($payment->stock_return_bill_id) {
+                        $note = 'Stock Return Adjustment';
+                    } else {
+                        $note = 'Direct Payment';
+                    }
+                }
+                return [
+                    'amount'   => format_price($payment->amount),
+                    'date'     => $payment->created_at->format('d M Y, h:i A'),
+                    'date_raw' => $payment->created_at->format('YmdHis'),
+                    'note'     => $note,
+                ];
+            });
 
         return response()->json([
             'status' => 'success',
@@ -1382,30 +1383,35 @@ class PurchaseBillController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Only accepted purchase bills can have their payment status updated.'], 422);
         }
 
-        $purchaseBill->load(['items.product', 'items.variant']);
-        [$totalAmount] = $this->purchaseBillTotals($purchaseBill);
         $currentPaidAmount = (float) ($purchaseBill->paid_amount ?? 0);
-        $balanceDue = round($totalAmount - $currentPaidAmount, 2);
-
         $newStatus = (int) $request->payment_status;
         $currentStatus = (int) ($purchaseBill->payment_status ?? PurchaseBill::PAYMENT_STATUS_PENDING);
 
-        if ($newStatus === PurchaseBill::PAYMENT_STATUS_PARTIAL && round((float) $request->amount, 2) > $balanceDue) {
-            return response()->json([
-                'status'  => 'error',
-                'message' => 'Paid amount cannot be greater than the remaining balance due (' . format_price($balanceDue) . ').',
-            ], 422);
-        }
+        $paymentError = DB::transaction(function () use ($purchaseBill, $newStatus, $request) {
+            PurchaseBill::whereKey($purchaseBill->id)->lockForUpdate()->firstOrFail();
+            $purchaseBill->refresh()->load(['items.product', 'items.variant']);
+            if ((int) $purchaseBill->status !== PurchaseBill::STATUS_ACCEPTED) {
+                return 'Only accepted purchase bills can have their payment status updated.';
+            }
+            [$totalAmount] = $this->purchaseBillTotals($purchaseBill);
+            $currentPaidAmount = (float) $purchaseBill->paid_amount;
+            $balanceDue = round($totalAmount - $currentPaidAmount, 2);
+            if ($newStatus === PurchaseBill::PAYMENT_STATUS_PARTIAL && round((float) $request->amount, 2) > $balanceDue) {
+                return 'Paid amount cannot be greater than the remaining balance due (' . format_price($balanceDue) . ').';
+            }
 
-        DB::transaction(function () use ($purchaseBill, $newStatus, $request, $totalAmount, $balanceDue, $currentPaidAmount) {
             if ($newStatus === PurchaseBill::PAYMENT_STATUS_PAID) {
-                \App\Models\PurchaseBillPayment::create([
+                if ($balanceDue <= 0) {
+                    return null;
+                }
+                $payment = \App\Models\PurchaseBillPayment::create([
                     'purchase_bill_id' => $purchaseBill->id,
                     'amount'           => $balanceDue,
+                    'notes'            => 'Manual Payment (Paid in Full)',
                     'created_by'       => auth()->id(),
                 ]);
 
-                $this->applyLocationBalanceTransfer($purchaseBill, $balanceDue, false);
+                PurchaseBillLedgerService::post($purchaseBill, $balanceDue, $payment);
 
                 PurchaseBill::withoutActivityLogging(fn () => $purchaseBill->update([
                     'payment_status' => PurchaseBill::PAYMENT_STATUS_PAID,
@@ -1416,28 +1422,35 @@ class PurchaseBillController extends Controller
                 $newPaidAmount = round($currentPaidAmount + $amount, 2);
                 $finalStatus = $newPaidAmount >= $totalAmount ? PurchaseBill::PAYMENT_STATUS_PAID : PurchaseBill::PAYMENT_STATUS_PARTIAL;
 
-                \App\Models\PurchaseBillPayment::create([
+                $payment = \App\Models\PurchaseBillPayment::create([
                     'purchase_bill_id' => $purchaseBill->id,
                     'amount'           => $amount,
+                    'notes'            => 'Manual Payment (Partial)',
                     'created_by'       => auth()->id(),
                 ]);
 
-                $this->applyLocationBalanceTransfer($purchaseBill, $amount, false);
+                PurchaseBillLedgerService::post($purchaseBill, $amount, $payment);
 
                 PurchaseBill::withoutActivityLogging(fn () => $purchaseBill->update([
                     'payment_status' => $finalStatus,
                     'paid_amount'    => min($newPaidAmount, $totalAmount),
                 ]));
             } else {
-                $purchaseBill->payments()->delete();
-                $this->applyLocationBalanceTransfer($purchaseBill, $currentPaidAmount, true);
+                $purchaseBill->payments()->whereNull('stock_return_bill_id')->delete();
+                PurchaseBillLedgerService::reverse($purchaseBill);
 
+                $remainingOffset = (float) $purchaseBill->payments()->whereNotNull('stock_return_bill_id')->sum('amount');
                 PurchaseBill::withoutActivityLogging(fn () => $purchaseBill->update([
-                    'payment_status' => PurchaseBill::PAYMENT_STATUS_PENDING,
-                    'paid_amount'    => 0,
+                    'payment_status' => $remainingOffset > 0 ? PurchaseBill::PAYMENT_STATUS_PARTIAL : PurchaseBill::PAYMENT_STATUS_PENDING,
+                    'paid_amount'    => $remainingOffset,
                 ]));
             }
+
+            return null;
         });
+        if ($paymentError) {
+            return response()->json(['status' => 'error', 'message' => $paymentError], 422);
+        }
 
         $label = $newStatus === PurchaseBill::PAYMENT_STATUS_PAID ? 'Paid' : ($newStatus === PurchaseBill::PAYMENT_STATUS_PARTIAL ? 'Partially Paid' : 'Pending');
 
@@ -1640,92 +1653,6 @@ class PurchaseBillController extends Controller
         return '<span class="badge ' . ($colors[$status] ?? 'bg-label-warning') . '">' . ($labels[$status] ?? 'Pending') . '</span>';
     }
 
-    private function applyLocationBalanceTransfer(PurchaseBill $purchaseBill, float $totalAmount, bool $reverse = false): void
-    {
-        if ($totalAmount <= 0) {
-            return;
-        }
-
-        $balanceType = strtolower($purchaseBill->payment_method ?? 'cash') === 'online'
-            ? LocationBalanceTransaction::BALANCE_TYPE_BANK
-            : LocationBalanceTransaction::BALANCE_TYPE_CASH;
-
-        $balanceCol = $balanceType === LocationBalanceTransaction::BALANCE_TYPE_BANK
-            ? 'bank_balance'
-            : 'cash_balance';
-
-        $outNote = 'Purchase Bill Out #' . $purchaseBill->transfer_no;
-        $inNote  = 'Purchase Bill In #' . $purchaseBill->transfer_no;
-
-        if ($reverse) {
-            $fromBalance = LocationBalance::where('location_id', $purchaseBill->from_location_id)->lockForUpdate()->first();
-            if ($fromBalance) {
-                $fromBalance->update([$balanceCol => (float) $fromBalance->{$balanceCol} - $totalAmount]);
-            }
-            $toBalance = LocationBalance::where('location_id', $purchaseBill->to_location_id)->lockForUpdate()->first();
-            if ($toBalance) {
-                $toBalance->update([$balanceCol => (float) $toBalance->{$balanceCol} + $totalAmount]);
-            }
-
-            LocationBalanceTransaction::whereIn('notes', [$outNote, $inNote])
-                ->orWhere('notes', 'LIKE', '%#' . $purchaseBill->transfer_no)
-                ->delete();
-            return;
-        }
-
-        $fromBalance = LocationBalance::where('location_id', $purchaseBill->from_location_id)->lockForUpdate()->firstOrFail();
-        $newFromBalance = (float) $fromBalance->{$balanceCol} + $totalAmount;
-        $fromBalance->update([$balanceCol => $newFromBalance]);
-
-        $existingOut = LocationBalanceTransaction::where('notes', 'LIKE', '%' . $purchaseBill->transfer_no)->where('location_id', $purchaseBill->from_location_id)->first();
-        if ($existingOut) {
-            $existingOut->update([
-                'location_id'   => $purchaseBill->from_location_id,
-                'balance_type'  => $balanceType,
-                'type'          => LocationBalanceTransaction::TYPE_CREDIT,
-                'amount'        => $totalAmount,
-                'balance_after' => $newFromBalance,
-                'notes'         => $outNote,
-            ]);
-        } else {
-            LocationBalanceTransaction::create([
-                'location_id'   => $purchaseBill->from_location_id,
-                'balance_type'  => $balanceType,
-                'type'          => LocationBalanceTransaction::TYPE_CREDIT,
-                'amount'        => $totalAmount,
-                'balance_after' => $newFromBalance,
-                'notes'         => $outNote,
-                'created_by'    => auth()->id(),
-            ]);
-        }
-
-        $toBalance = LocationBalance::where('location_id', $purchaseBill->to_location_id)->lockForUpdate()->firstOrFail();
-        $newToBalance = (float) $toBalance->{$balanceCol} - $totalAmount;
-        $toBalance->update([$balanceCol => $newToBalance]);
-
-        $existingIn = LocationBalanceTransaction::where('notes', 'LIKE', '%' . $purchaseBill->transfer_no)->where('location_id', $purchaseBill->to_location_id)->first();
-        if ($existingIn) {
-            $existingIn->update([
-                'location_id'   => $purchaseBill->to_location_id,
-                'balance_type'  => $balanceType,
-                'type'          => LocationBalanceTransaction::TYPE_DEBIT,
-                'amount'        => $totalAmount,
-                'balance_after' => $newToBalance,
-                'notes'         => $inNote,
-            ]);
-        } else {
-            LocationBalanceTransaction::create([
-                'location_id'   => $purchaseBill->to_location_id,
-                'balance_type'  => $balanceType,
-                'type'          => LocationBalanceTransaction::TYPE_DEBIT,
-                'amount'        => $totalAmount,
-                'balance_after' => $newToBalance,
-                'notes'         => $inNote,
-                'created_by'    => auth()->id(),
-            ]);
-        }
-    }
-
     private function resolveCustomSizeValue(?Product $product, array $itemData): ?float
     {
         if (!$product || !$product->pair_product) {
@@ -1746,13 +1673,13 @@ class PurchaseBillController extends Controller
         return 2.0;
     }
 
-    private function stockMultiplierFor(Product $product, ?string $pairType, $customSizeValue = null): float
+    private function stockMultiplierFor(?Product $product, ?string $pairType, $customSizeValue = null): float
     {
         if ($customSizeValue !== null && $customSizeValue !== '' && (float)$customSizeValue > 0) {
             return (float) $customSizeValue;
         }
 
-        if (!$product->pair_product) {
+        if (!$product || !$product->pair_product) {
             return 1.0;
         }
 
@@ -1863,6 +1790,7 @@ class PurchaseBillController extends Controller
         return Cache::store('file')->remember('all_mapped_products_bills', 1800, function () {
             $products = Product::with([
                 'variants.attributeValue.attribute',
+                'variants.primaryImage',
                 'primaryImage',
                 'inventories',
             ])->where('status', 1)->orderBy('name')->get();
@@ -1892,10 +1820,12 @@ class PurchaseBillController extends Controller
                         }
                         return [
                             'id'             => $v->id,
+                            'barcode'        => $v->barcode,
                             'purchase_price' => $resolvedVarPrice > 0 ? $resolvedVarPrice : $v->purchase_price,
                             'custom_sizes'   => $v->custom_sizes ?? [],
                             'attr_name'      => $v->attributeValue->attribute->name ?? '',
                             'value_name'     => $v->attributeValue->value ?? '',
+                            'image'          => $v->primaryImage ? $v->primaryImage->image_url : null,
                         ];
                     })->all();
                 }

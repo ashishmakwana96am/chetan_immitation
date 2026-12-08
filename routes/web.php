@@ -48,6 +48,7 @@ use App\Http\Controllers\Website\ProductReviewController as WebsiteProductReview
 use App\Http\Controllers\Website\ProfileController as WebsiteProfileController;
 use App\Http\Controllers\WebsiteContentController;
 use App\Http\Controllers\WishlistController;
+use App\Http\Controllers\WhatsAppWebhookController;
 use App\Models\Setting;
 use Illuminate\Support\Facades\Route;
 
@@ -112,7 +113,6 @@ Route::get('/shop/{slug?}', [ShopCategoryController::class, 'index'])->name('sho
 Route::post('/shop/filter', [ShopCategoryController::class, 'filter'])->name('shop.filter');
 Route::get('/product/{slug}', [HomeController::class, 'detail'])->name('product.detail');
 
-// Required by Laravel's password broker to generate reset URL in email
 Route::get('/admin/reset-password/{token}', [ResetPasswordController::class, 'showResetForm'])->name('password.reset')->middleware('admin.guest:web');
 
 // Admin routes
@@ -147,8 +147,10 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('contact-inquiries/{contactInquiry}', [ContactInquiryController::class, 'show'])->name('contact-inquiries.show');
         Route::delete('contact-inquiries/{contactInquiry}', [ContactInquiryController::class, 'destroy'])->name('contact-inquiries.destroy');
 
+
         // Products
         Route::get('products/import/sample', [ProductImportController::class, 'sample'])->name('products.import.sample');
+        Route::match(['get', 'post'], 'products/export', [ProductImportController::class, 'export'])->name('products.export');
         Route::post('products/import', [ProductImportController::class, 'store'])->name('products.import');
         Route::post('products/update-collection-subcategory', [ProductCollectionSubCategoryUpdateController::class, 'update'])->name('products.update-collection-subcategory');
         Route::get('products/bulk-images/sample', [ProductBulkImageUploadController::class, 'sample'])->name('products.bulk-images.sample');
@@ -160,6 +162,9 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('products/print-barcodes', [ProductController::class, 'printBarcodes'])->name('products.print-barcodes');
         Route::post('products/print-barcodes/prepare', [ProductController::class, 'prepareBarcodePrint'])->name('products.print-barcodes.prepare');
         Route::post('products/bulk-toggle-website', [ProductController::class, 'bulkToggleWebsite'])->name('products.bulk-toggle-website');
+        Route::get('products/catalog/data', [ProductController::class, 'catalogData'])->name('products.catalog.data');
+        Route::get('products/catalog/ids', [ProductController::class, 'catalogAllIds'])->name('products.catalog.ids');
+        Route::post('products/catalog/pdf', [ProductController::class, 'exportCatalogPdf'])->name('products.catalog.pdf');
         Route::resource('products', ProductController::class)->except('show');
         Route::get('products/{product}', [ProductController::class, 'show'])->name('products.show');
         Route::get('products/{product}/purchase-history', [ProductController::class, 'purchaseHistoryData'])->name('products.purchase-history');
@@ -185,6 +190,8 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::patch('purchases/{purchase}/payment-status', [PurchaseController::class, 'updatePaymentStatus'])->name('purchases.update-payment-status');
         Route::get('purchases/{purchase}/payment-history', [PurchaseController::class, 'paymentHistory'])->name('purchases.payment-history');
         Route::get('purchases/{purchase}/impact-check', [PurchaseController::class, 'impactCheck'])->name('purchases.impact-check');
+        Route::get('purchases/{purchase}/return-impact', [PurchaseController::class, 'returnImpactCheck'])->name('purchases.return-impact');
+        Route::post('purchases/{purchase}/return', [PurchaseController::class, 'returnPurchase'])->name('purchases.return');
         Route::get('purchases/{purchase}/barcode-items', [PurchaseController::class, 'barcodeItems'])->name('purchases.barcode-items');
 
         // Purchase Bills
@@ -257,6 +264,9 @@ Route::prefix('admin')->name('admin.')->group(function () {
             Route::get('daily-report', [ReportController::class, 'dailyReport'])->name('daily-report');
             Route::get('daily-report/data', [ReportController::class, 'dailyReportData'])->name('daily-report.data');
             Route::get('daily-report/export-excel', [ReportController::class, 'exportDailyReportExcel'])->name('daily-report.export-excel');
+            Route::get('daily-report/collections/{salePayment}/edit', [ReportController::class, 'editDailyReportCollection'])->name('daily-report.collections.edit');
+            Route::put('daily-report/collections/{salePayment}', [ReportController::class, 'updateDailyReportCollection'])->name('daily-report.collections.update');
+            Route::delete('daily-report/collections/{salePayment}', [ReportController::class, 'destroyDailyReportCollection'])->name('daily-report.collections.destroy');
             Route::get('customer-report', [ReportController::class, 'customerReport'])->name('customer-report');
             Route::get('customer-report/export-excel', [ReportController::class, 'exportCustomerReportExcel'])->name('customer-report.export-excel');
             Route::get('customer-report/detail', [ReportController::class, 'customerReportDetail'])->name('customer-report.detail');
@@ -284,6 +294,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('sales/{sale}/payment-history', [SaleController::class, 'paymentHistory'])->name('sales.payment-history');
         Route::post('sales/{sale}/cancellation/approve', [SaleController::class, 'approveCancellation'])->name('sales.cancellation.approve');
         Route::post('sales/{sale}/cancellation/reject', [SaleController::class, 'rejectCancellation'])->name('sales.cancellation.reject');
+        Route::post('sales/{sale}/return', [SaleController::class, 'returnSale'])->name('sales.return');
 
         // Categories
         Route::get('categories/data', [CategoryController::class, 'data'])->name('categories.data');
@@ -361,6 +372,8 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::delete('accounting/opening-balances/{transaction}', [AccountingController::class, 'branchBalancesDestroy'])->name('accounting.opening-balances.destroy')->whereNumber('transaction');
         Route::get('accounting/opening-balances/transfer', [AccountingController::class, 'branchBalancesTransferCreate'])->name('accounting.opening-balances.transfer');
         Route::post('accounting/opening-balances/transfer-store', [AccountingController::class, 'branchBalancesTransferStore'])->name('accounting.opening-balances.transfer-store');
+        Route::get('accounting/convert-balance', [AccountingController::class, 'convertBalanceCreate'])->name('accounting.convert-balance');
+        Route::post('accounting/convert-balance-store', [AccountingController::class, 'convertBalanceStore'])->name('accounting.convert-balance-store');
         Route::post('accounting/opening-balances/transfer/{transfer}/accept', [AccountingController::class, 'branchBalancesTransferAccept'])->name('accounting.opening-balances.transfer-accept');
         Route::post('accounting/opening-balances/transfer/{transfer}/reject', [AccountingController::class, 'branchBalancesTransferReject'])->name('accounting.opening-balances.transfer-reject');
         Route::get('accounting/opening-balances/transfer/{transfer}/edit', [AccountingController::class, 'branchBalancesTransferEdit'])->name('accounting.opening-balances.transfer-edit');
@@ -455,3 +468,6 @@ Route::get('/robots.txt', function () {
 
     return response($content, 200)->header('Content-Type', 'text/plain');
 });
+
+Route::match(['get', 'post'], 'webhook/whatsapp', [WhatsAppWebhookController::class, 'handle'])->name('webhook.whatsapp');
+

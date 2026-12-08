@@ -37,7 +37,6 @@ return [
 
     'google_drive' => [
         'credentials_path' => env('GOOGLE_DRIVE_CREDENTIALS_PATH', storage_path('app/google/service-account.json')),
-        'folder_id' => env('GOOGLE_DRIVE_FOLDER_ID'),
     ],
 
     'google' => [
@@ -48,6 +47,15 @@ return [
 
     'pexels' => [
         'key' => env('PEXELS_API_KEY'),
+    ],
+
+    'whatsapp' => [
+        'access_token' => env('WHATSAPP_CLOUD_ACCESS_TOKEN'),
+        'phone_number_id' => env('WHATSAPP_CLOUD_PHONE_NUMBER_ID', '3168434073434752'),
+        'api_version' => env('WHATSAPP_CLOUD_API_VERSION', 'v25.0'),
+        'sales_invoice_template' => env('WHATSAPP_CLOUD_SALES_INVOICE_TEMPLATE', 'sales_invoice'),
+        'template_language' => env('WHATSAPP_CLOUD_TEMPLATE_LANGUAGE', 'en'),
+        'webhook_verify_token' => env('WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN', 'chetan_immitation_wa_webhook_token'),
     ],
 
 ];

@@ -122,7 +122,12 @@
         // Handle Variant Relations
         if (in_array($key, ['product_variant_id', 'variant_id'])) {
             $v = \App\Models\ProductVariant::withTrashed()->find($val);
-            return $v ? $v->name : "Variant #$val";
+            if (!$v) {
+                return "Variant #$val";
+            }
+            $vLabel = trim((string)($v->name ?? $v->attributeValue?->value ?? ''));
+            $vBarcode = $v->barcode ? " ({$v->barcode})" : '';
+            return ($vLabel !== '' ? $vLabel : "Variant #$val") . $vBarcode;
         }
 
         // Handle Attribute & Attribute Value Relations
@@ -170,40 +175,52 @@
 
         // Handle Status
         if ($key === 'status') {
-            $valStr = (string) $val;
+            $valStr = strtolower(trim((string) $val));
             if ($log->module === 'Purchase') {
-                $statusMap = [
-                    '1' => 'Pending',
-                    '2' => 'Approved',
-                    '3' => 'Declined',
+                $statusBadges = [
+                    '1' => '<span class="badge bg-label-warning">Pending</span>',
+                    '2' => '<span class="badge bg-label-success">Approved</span>',
+                    '3' => '<span class="badge bg-label-danger">Declined</span>',
                 ];
-                return $statusMap[$valStr] ?? "Status #$val";
+                return $statusBadges[$valStr] ?? ('<span class="badge bg-label-secondary">' . e(ucwords(str_replace(['_', '-'], ' ', $valStr))) . '</span>');
             }
             if ($log->module === 'Sales') {
-                $statusMap = [
-                    '1' => 'Pending',
-                    '2' => 'Approved',
-                    '3' => 'Shipped',
-                    '4' => 'Out for Delivery',
-                    '5' => 'Delivered',
-                    '6' => 'Declined',
+                $statusBadges = [
+                    '1' => '<span class="badge bg-label-warning">Pending</span>',
+                    '2' => '<span class="badge bg-label-info">Approved</span>',
+                    '3' => '<span class="badge bg-label-primary">Shipped</span>',
+                    '4' => '<span class="badge bg-label-info">Out for Delivery</span>',
+                    '5' => '<span class="badge bg-label-success">Delivered</span>',
+                    '6' => '<span class="badge bg-label-danger">Declined</span>',
                 ];
-                return $statusMap[$valStr] ?? "Status #$val";
+                return $statusBadges[$valStr] ?? ('<span class="badge bg-label-secondary">' . e(ucwords(str_replace(['_', '-'], ' ', $valStr))) . '</span>');
             }
             if ($log->module === 'Purchase Bill') {
-                $statusMap = [
-                    '1' => 'Pending',
-                    '2' => 'Accepted',
-                    '3' => 'Rejected',
+                $statusBadges = [
+                    '1' => '<span class="badge bg-label-warning">Pending</span>',
+                    '2' => '<span class="badge bg-label-success">Accepted</span>',
+                    '3' => '<span class="badge bg-label-danger">Rejected</span>',
                 ];
-                return $statusMap[$valStr] ?? "Status #$val";
+                return $statusBadges[$valStr] ?? ('<span class="badge bg-label-secondary">' . e(ucwords(str_replace(['_', '-'], ' ', $valStr))) . '</span>');
             }
-            // Master Tables Status (Active/Inactive)
-            $statusMap = [
-                '1' => 'Active',
-                '2' => 'Inactive',
+            $genericBadges = [
+                'scheduled'   => '<span class="badge bg-label-primary d-inline-flex align-items-center gap-1"><i class="ti ti-calendar-event fs-6"></i>Scheduled</span>',
+                'cancelled'   => '<span class="badge bg-label-danger d-inline-flex align-items-center gap-1"><i class="ti ti-x fs-6"></i>Cancelled</span>',
+                'completed'   => '<span class="badge bg-label-success d-inline-flex align-items-center gap-1"><i class="ti ti-check fs-6"></i>Completed</span>',
+                'pending'     => '<span class="badge bg-label-warning">Pending</span>',
+                'approved'    => '<span class="badge bg-label-success">Approved</span>',
+                'accepted'    => '<span class="badge bg-label-success">Accepted</span>',
+                'declined'    => '<span class="badge bg-label-danger">Declined</span>',
+                'rejected'    => '<span class="badge bg-label-danger">Rejected</span>',
+                'active'      => '<span class="badge bg-label-success">Active</span>',
+                'inactive'    => '<span class="badge bg-label-danger">Inactive</span>',
+                '1'           => '<span class="badge bg-label-success">Active</span>',
+                '2'           => '<span class="badge bg-label-danger">Inactive</span>',
             ];
-            return $statusMap[$valStr] ?? "Status #$val";
+            if (isset($genericBadges[$valStr])) {
+                return $genericBadges[$valStr];
+            }
+            return '<span class="badge bg-label-secondary">' . e(ucwords(str_replace(['_', '-'], ' ', (string)$val))) . '</span>';
         }
 
         // Handle Payment Status
@@ -239,7 +256,8 @@
             'mrp',
             'unit_price',
             'subtotal',
-            'sale_price','purchase_price','display_sale_price','display_mrp'
+            'sale_price','purchase_price','display_sale_price','display_mrp',
+            'cash_balance', 'bank_balance'
         ])) {
             return is_numeric($val) ? format_price($val) : ($val ?: '-');
         }
@@ -439,7 +457,23 @@
                         }
 
                         $productName = $item['product_name'] ?? $item['name'] ?? '-';
-                        $barcode = $item['barcode'] ?? '-';
+                        $variantId = $item['product_variant_id'] ?? ($item['variant_id'] ?? null);
+                        $variant = $variantId ? \App\Models\ProductVariant::withTrashed()->find($variantId) : null;
+                        if (!$variant && preg_match('/^(.*?)\s*\((.*?)\)$/', $productName, $nameMatches)) {
+                            $varLabel = trim($nameMatches[2]);
+                            $prodForVar = !empty($item['product_id']) ? \App\Models\Product::withTrashed()->find($item['product_id']) : null;
+                            if (!$prodForVar && !empty($item['barcode'])) {
+                                $prodForVar = \App\Models\Product::withTrashed()->where('barcode', $item['barcode'])->first();
+                            }
+                            if ($prodForVar) {
+                                $variant = \App\Models\ProductVariant::withTrashed()
+                                    ->where('product_id', $prodForVar->id)
+                                    ->whereHas('attributeValue', function ($aq) use ($varLabel) {
+                                        $aq->where('value', $varLabel);
+                                    })->first();
+                            }
+                        }
+                        $barcode = $variant?->barcode ?: ($item['barcode'] ?? '-');
                         $quantity = $item['quantity'] ?? $item['qty'] ?? '-';
                         $price = $item['price'] ?? $item['purchase_price'] ?? 0;
                         $itemTotal = $item['total'] ?? 0;
@@ -449,7 +483,10 @@
                         $html .= '<td class="fw-semibold text-dark">';
                         $html .= e($productName);
 
-                        if (!empty($item['variant_id'])) {
+                        $vLabel = trim((string)($variant?->name ?? $variant?->attributeValue?->value ?? ''));
+                        if ($vLabel !== '' && !str_contains($productName, '(' . $vLabel . ')')) {
+                            $html .= '<br><small class="text-muted">' . e($vLabel) . '</small>';
+                        } elseif (!empty($item['variant_id']) && !str_contains($productName, '(')) {
                             $html .= '<br><small class="text-muted">Variant #' . e($item['variant_id']) . '</small>';
                         }
 
@@ -811,11 +848,14 @@
                             <tr>
                                 <td>
                                     <span class="fw-semibold text-dark">{{ $item->product?->name ?? '-' }}</span>
-                                    @if($item->variant && trim((string)$item->variant->name) !== '')
-                                        <br><small class="text-muted">{{ trim($item->variant->name) }}</small>
+                                    @php
+                                        $vLabel = trim((string)($item->variant?->name ?? $item->variant?->attributeValue?->value ?? ''));
+                                    @endphp
+                                    @if($vLabel !== '')
+                                        <br><small class="text-muted">{{ $vLabel }}</small>
                                     @endif
                                 </td>
-                                <td class="text-muted">{{ $item->product?->barcode ?? '-' }}</td>
+                                <td class="text-muted">{{ $item->variant?->barcode ?: ($item->product?->barcode ?? '-') }}</td>
                                 <td class="text-center text-dark">{{ $item->quantity }}</td>
                                 <td class="text-end text-dark">{{ number_format($item->purchase_price, 2) }}</td>
                                 <td class="text-end fw-bold text-dark">{{ number_format($item->total, 2) }}</td>
@@ -911,11 +951,14 @@
                             <tr>
                                 <td>
                                     <span class="fw-semibold text-dark">{{ $item->product?->name ?? '-' }}</span>
-                                    @if($item->variant && trim((string)$item->variant->name) !== '')
-                                        <br><small class="text-muted">{{ trim($item->variant->name) }}</small>
+                                    @php
+                                        $vLabel = trim((string)($item->variant?->name ?? $item->variant?->attributeValue?->value ?? ''));
+                                    @endphp
+                                    @if($vLabel !== '')
+                                        <br><small class="text-muted">{{ $vLabel }}</small>
                                     @endif
                                 </td>
-                                <td class="text-muted">{{ $item->product?->barcode ?? '-' }}</td>
+                                <td class="text-muted">{{ $item->variant?->barcode ?: ($item->product?->barcode ?? '-') }}</td>
                                 <td class="text-center text-dark">{{ $item->quantity }}</td>
                                 <td class="text-end text-dark">{{ number_format($item->price, 2) }}</td>
                                 <td class="text-end text-dark">
@@ -1039,8 +1082,23 @@
                                                                     $productName = $item['product_name'] ?? ($product?->name ?? '-');
                                                                     $variantId = $item['variant_id'] ?? $item['product_variant_id'] ?? null;
                                                                     $variant = $variantId ? \App\Models\ProductVariant::withTrashed()->find($variantId) : null;
+                                                                    if (!$variant && $product && preg_match('/^(.*?)\s*\((.*?)\)$/', $productName, $nameMatches)) {
+                                                                        $varLabel = trim($nameMatches[2]);
+                                                                        $variant = \App\Models\ProductVariant::withTrashed()
+                                                                            ->where('product_id', $product->id)
+                                                                            ->whereHas('attributeValue', function ($aq) use ($varLabel) {
+                                                                                $aq->where('value', $varLabel);
+                                                                            })->first();
+                                                                    }
                                                                     $variantName = $variant?->name ?? $variant?->attributeValue?->value ?? null;
-                                                                    $barcode = $item['barcode'] ?? $product?->barcode ?? '-';
+                                                                    $rawBarcode = $item['barcode'] ?? null;
+                                                                    if (!$variant && $rawBarcode) {
+                                                                        $variant = \App\Models\ProductVariant::withTrashed()->where('barcode', $rawBarcode)->first();
+                                                                        if ($variant) {
+                                                                            $variantName = $variantName ?: ($variant->name ?? $variant->attributeValue?->value ?? null);
+                                                                        }
+                                                                    }
+                                                                    $barcode = $variant?->barcode ?: ($rawBarcode ?: ($product?->barcode ?? '-'));
                                                                     $quantity = $item['quantity'] ?? $item['qty'] ?? '-';
                                                                     $price = $item['price'] ?? $item['purchase_price'] ?? 0;
                                                                     $itemTotal = $item['total'] ?? 0;
@@ -1142,7 +1200,8 @@
                                 foreach ($oldStockItems as $oldItem) {
                                     $oldItem = (array) $oldItem;
 
-                                    $matchKey = ($oldItem['product_id'] ?? $oldItem['product_name'] ?? '') . '|' .
+                                    $matchKey = ($oldItem['product_id'] ?? $oldItem['product_name'] ?? $oldItem['product'] ?? '') . '|' .
+                                                ($oldItem['product_variant_id'] ?? $oldItem['variant_id'] ?? '') . '|' .
                                                 ($oldItem['location_id'] ?? $oldItem['location'] ?? '');
 
                                     $stockRows[$matchKey]['old'] = $oldItem;
@@ -1151,11 +1210,18 @@
                                 foreach ($newStockItems as $newItem) {
                                     $newItem = (array) $newItem;
 
-                                    $matchKey = ($newItem['product_id'] ?? $newItem['product_name'] ?? '') . '|' .
+                                    $matchKey = ($newItem['product_id'] ?? $newItem['product_name'] ?? $newItem['product'] ?? '') . '|' .
+                                                ($newItem['product_variant_id'] ?? $newItem['variant_id'] ?? '') . '|' .
                                                 ($newItem['location_id'] ?? $newItem['location'] ?? '');
 
                                     $stockRows[$matchKey]['new'] = $newItem;
                                 }
+
+                                $hasAnyActualChange = collect($stockRows)->contains(function($r) {
+                                    $o = isset($r['old']['stock']) ? (float)$r['old']['stock'] : (float)($r['old']['quantity'] ?? 0);
+                                    $n = isset($r['new']['stock']) ? (float)$r['new']['stock'] : (float)($r['new']['quantity'] ?? 0);
+                                    return abs($n - $o) > 0.001;
+                                });
                             @endphp
 
                             <td colspan="3" class="p-3">
@@ -1189,10 +1255,6 @@
 
                                                         $item = !empty($new) ? $new : $old;
 
-                                                        $productName = $item['product_name'] ?? '-';
-                                                        $barcode = $item['barcode'] ?? '-';
-                                                        $location = $item['location'] ?? '-';
-
                                                         $oldStock = isset($old['stock'])
                                                             ? (float) $old['stock']
                                                             : (float) ($old['quantity'] ?? 0);
@@ -1202,6 +1264,45 @@
                                                             : (float) ($new['quantity'] ?? 0);
 
                                                         $change = $newStock - $oldStock;
+
+                                                        if ($hasAnyActualChange && abs($change) < 0.001) {
+                                                            continue;
+                                                        }
+
+                                                        $productId = $item['product_id'] ?? ($old['product_id'] ?? null);
+                                                        $variantId = $item['product_variant_id'] ?? ($old['product_variant_id'] ?? ($item['variant_id'] ?? ($old['variant_id'] ?? null)));
+                                                        $product = $productId ? \App\Models\Product::withTrashed()->find($productId) : null;
+                                                        $productName = $item['product_name'] ?? $item['product'] ?? $item['name'] ?? ($old['product_name'] ?? $old['product'] ?? ($product?->name ?? '-'));
+                                                        $variant = $variantId ? \App\Models\ProductVariant::withTrashed()->find($variantId) : null;
+
+                                                        if (!$product && $productName !== '-') {
+                                                            $rawBarcode = $item['barcode'] ?? ($old['barcode'] ?? null);
+                                                            if ($rawBarcode) {
+                                                                $product = \App\Models\Product::withTrashed()->where('barcode', $rawBarcode)->first();
+                                                            }
+                                                            if (!$product) {
+                                                                $cleanName = trim(preg_replace('/\s*\(.*?\)$/', '', $productName));
+                                                                $product = \App\Models\Product::withTrashed()->where('name', $cleanName)->first()
+                                                                    ?: \App\Models\Product::withTrashed()->where('name', $productName)->first();
+                                                            }
+                                                        }
+
+                                                        if (!$variant && $product && preg_match('/^(.*?)\s*\((.*?)\)$/', $productName, $nameMatches)) {
+                                                            $varLabel = trim($nameMatches[2]);
+                                                            $variant = \App\Models\ProductVariant::withTrashed()
+                                                                ->where('product_id', $product->id)
+                                                                ->whereHas('attributeValue', function ($aq) use ($varLabel) {
+                                                                    $aq->where('value', $varLabel);
+                                                                })->first();
+                                                        }
+
+                                                        $rawBarcode = $item['barcode'] ?? ($old['barcode'] ?? null);
+                                                        if (!$variant && $rawBarcode) {
+                                                            $variant = \App\Models\ProductVariant::withTrashed()->where('barcode', $rawBarcode)->first();
+                                                        }
+
+                                                        $barcode = $variant?->barcode ?: ($rawBarcode ?: ($product?->barcode ?: '-'));
+                                                        $location = $item['location'] ?? ($old['location'] ?? ($item['location_name'] ?? '-'));
                                                     @endphp
                                                     <tr>
                                                         <td>
@@ -1265,28 +1366,41 @@
                                     return array_map(function($item) {
                                         $item = (array) $item;
                                         $productId = $item['product_id'] ?? null;
+                                        $variantId = $item['product_variant_id'] ?? ($item['variant_id'] ?? null);
                                         $prod = $productId ? \App\Models\Product::withTrashed()->find($productId) : null;
+                                        $variant = $variantId ? \App\Models\ProductVariant::withTrashed()->find($variantId) : null;
                                         $rawName = $item['product_name'] ?? $item['name'] ?? ($prod ? $prod->name : '-');
-                                        $barcode = $item['barcode'] ?? ($prod ? $prod->barcode : null);
+
+                                        if (!$variant && $prod && preg_match('/^(.*?)\s*\((.*?)\)$/', $rawName, $nameMatches)) {
+                                            $varLabel = trim($nameMatches[2]);
+                                            $variant = \App\Models\ProductVariant::withTrashed()
+                                                ->where('product_id', $prod->id)
+                                                ->whereHas('attributeValue', function ($aq) use ($varLabel) {
+                                                    $aq->where('value', $varLabel);
+                                                })->first();
+                                        }
+
+                                        $rawBarcode = $item['barcode'] ?? null;
+                                        if (!$variant && $rawBarcode) {
+                                            $variant = \App\Models\ProductVariant::withTrashed()->where('barcode', $rawBarcode)->first();
+                                        }
+
+                                        $barcode = $variant?->barcode ?: ($rawBarcode ?: ($prod ? $prod->barcode : null));
                                         $productName = $rawName;
                                         if (!empty($barcode) && !str_contains($productName, $barcode)) {
                                             $productName .= ' (' . $barcode . ')';
                                         }
-                                        if (!empty($item['product_variant_id'])) {
-                                            $variant = \App\Models\ProductVariant::withTrashed()->find($item['product_variant_id']);
-                                            if ($variant) {
+                                        if ($variant) {
+                                            $variantLabel = trim(
+                                                (string) (
+                                                    $variant->name
+                                                    ?? $variant->attributeValue?->value
+                                                    ?? ''
+                                                )
+                                            );
 
-                                                $variantLabel = trim(
-                                                    (string) (
-                                                        $variant->name
-                                                        ?? $variant->attributeValue?->value
-                                                        ?? ''
-                                                    )
-                                                );
-
-                                                if ($variantLabel !== '') {
-                                                    $productName .= ' (' . $variantLabel . ')';
-                                                }
+                                            if ($variantLabel !== '' && !str_contains($productName, '(' . $variantLabel . ')')) {
+                                                $productName .= ' (' . $variantLabel . ')';
                                             }
                                         }
 
@@ -1413,11 +1527,11 @@
                                 {{ $renameKey($key) }}
                             </td>
 
-                            <td class="text-danger fw-semibold">
+                            <td class="{{ in_array($key, ['status', 'payment_status', 'is_active']) ? '' : 'text-danger fw-semibold' }}">
                                 {!! $formatSingleValue($key, $oldVal, $log) !!}
                             </td>
 
-                            <td class="text-success fw-semibold">
+                            <td class="{{ in_array($key, ['status', 'payment_status', 'is_active']) ? '' : 'text-success fw-semibold' }}">
                                 {!! $formatSingleValue($key, $newVal, $log) !!}
                             </td>
                         @endif

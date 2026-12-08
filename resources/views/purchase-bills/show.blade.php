@@ -234,8 +234,8 @@
                         <span class="card-title-icon text-success"><i class="ti ti-history"></i></span>
                         <h6 class="mb-0 fw-semibold">Payment History</h6>
                     </div>
-                    <div class="table-responsive">
-                        <table class="table table-sm mb-0">
+                    <div class="card-datatable table-responsive p-3">
+                        <table class="table table-sm mb-0 w-100" id="purchaseBillPaymentHistoryTable">
                             <thead class="table-light">
                                 <tr>
                                     <th>Date & Time</th>
@@ -243,10 +243,10 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach($transfer->payments as $payment)
+                                @foreach($transfer->payments->sortByDesc('created_at') as $payment)
                                     <tr>
-                                        <td class="small text-nowrap">{{ format_date($payment->created_at, 'd-m-Y H:i A') }}</td>
-                                        <td class="text-end small fw-semibold text-success">{{ format_price($payment->amount) }}</td>
+                                        <td class="small text-nowrap" data-order="{{ $payment->created_at?->format('YmdHis') }}">{{ format_date($payment->created_at, 'd-m-Y h:i A') }}</td>
+                                        <td class="text-end small fw-semibold text-success" data-order="{{ (float)$payment->amount }}">{{ format_price($payment->amount) }}</td>
                                     </tr>
                                 @endforeach
                             </tbody>
@@ -288,6 +288,7 @@
                             @foreach($transfer->items as $index => $item)
                                 @php
                                     $displayName = $item->product->name ?? '-';
+                                    $displayBarcode = $item->product_variant_id ? $item->variant?->barcode : $item->product?->barcode;
                                     if ($item->variant && $item->variant->attributeValue) {
                                         $displayName .= ' (' . ($item->variant->attributeValue->attribute->name ?? 'Variant') . ': ' . ($item->variant->attributeValue->value ?? '') . ')';
                                     }
@@ -300,11 +301,16 @@
                                     <td class="text-muted small">{{ $index + 1 }}</td>
                                      <td>
                                          <div class="d-flex align-items-center">
-                                             <img src="{{ $item->product?->primary_image_url ?? asset('website/assets/images/no-image.svg') }}" alt="{{ $displayName }}" class="rounded me-3 product-thumbnail" style="width: 40px; height: 40px; object-fit: cover;">
+                                             @php
+                                                 $itemImg = ($item->variant && $item->variant->primary_image_url && !str_contains($item->variant->primary_image_url, 'placeholder.png'))
+                                                     ? $item->variant->primary_image_url
+                                                     : ($item->product?->primary_image_url ?? asset('website/assets/images/no-image.svg'));
+                                             @endphp
+                                             <img src="{{ $itemImg }}" alt="{{ $displayName }}" class="rounded me-3 product-thumbnail" style="width: 40px; height: 40px; object-fit: cover;">
                                              <div class="min-w-0">
                                                  <span class="fw-semibold product-name">{{ $displayName }}</span>
-                                                 @if($item->product?->barcode)
-                                                     <small class="text-muted product-code">{{ $item->product->barcode }}</small>
+                                                 @if($displayBarcode)
+                                                     <small class="text-muted product-code">{{ $displayBarcode }}</small>
                                                  @endif
                                              </div>
                                          </div>
@@ -365,26 +371,43 @@ $(document).ready(function () {
             }
         });
     }
+
+    if ($('#purchaseBillPaymentHistoryTable').length) {
+        $('#purchaseBillPaymentHistoryTable').DataTable({
+            paging: true,
+            searching: true,
+            ordering: true,
+            info: true,
+            pageLength: 5,
+            lengthMenu: [5, 10, 25],
+            order: [[0, 'desc']],
+            language: {
+                search: '',
+                searchPlaceholder: 'Search payments...'
+            }
+        });
+    }
+
     function buildPurchaseBillPaymentHistoryHtml(historyData) {
         if (!historyData || !historyData.payments || historyData.payments.length === 0) {
             return '';
         }
 
         let rows = historyData.payments.map(function (p) {
-            return `<tr><td class="text-nowrap">${p.date}</td><td class="text-end">${p.amount}</td></tr>`;
+            return `<tr><td class="text-nowrap" data-order="${p.date_raw || p.date}">${p.date}</td><td class="text-end fw-semibold text-nowrap">${p.amount}</td></tr>`;
         }).join('');
 
         return `
-            <div class="mb-3 text-start" style="font-size: 0.8rem;">
-                <div class="d-flex justify-content-between text-muted mb-2">
-                    <span>Total: <strong>${historyData.total_amount}</strong></span>
+            <div class="mb-3 text-start" style="font-size: 0.85rem;">
+                <div class="d-flex justify-content-between text-muted mb-2 p-2 bg-light rounded">
+                    <span>Total: <strong class="text-dark">${historyData.total_amount}</strong></span>
                     <span>Paid: <strong class="text-success">${historyData.paid_amount}</strong></span>
                     <span>Balance: <strong class="text-danger">${historyData.balance_due}</strong></span>
                 </div>
-                <label class="form-label fw-semibold mb-1" style="font-size: 0.8rem;">Payment History</label>
-                <div class="table-responsive border rounded" style="max-height:150px; overflow-y:auto;">
-                    <table class="table table-sm mb-0" style="font-size: 0.75rem;">
-                        <thead class="table-light"><tr><th>Date</th><th class="text-end">Amount</th></tr></thead>
+                <label class="form-label fw-semibold mb-1" style="font-size: 0.85rem;">Payment History</label>
+                <div class="table-responsive border rounded p-2">
+                    <table class="table table-sm table-hover mb-0 align-middle w-100" id="swalPbPaymentHistoryTable" style="font-size: 0.8rem;">
+                        <thead class="table-light"><tr><th class="text-nowrap" style="width: 60%;">Date & Time</th><th class="text-end text-nowrap" style="width: 40%;">Amount</th></tr></thead>
                         <tbody>${rows}</tbody>
                     </table>
                 </div>
@@ -414,6 +437,7 @@ $(document).ready(function () {
     function openPurchaseBillPaymentStatusModal(url, currentPaymentStatus, historyData) {
         Swal.fire({
             title: 'Update Payment Status',
+            width: '680px',
             html: `
                 ${buildPurchaseBillPaymentHistoryHtml(historyData)}
                 <div class="mb-3 text-start">
@@ -445,6 +469,22 @@ $(document).ready(function () {
                 };
                 toggleAmount();
                 statusSelect.addEventListener('change', toggleAmount);
+
+                if ($('#swalPbPaymentHistoryTable').length && historyData && historyData.payments && historyData.payments.length > 0) {
+                    $('#swalPbPaymentHistoryTable').DataTable({
+                        paging: true,
+                        searching: true,
+                        ordering: true,
+                        info: true,
+                        pageLength: 5,
+                        lengthMenu: [5, 10, 25],
+                        order: [[0, 'desc']],
+                        language: {
+                            search: '',
+                            searchPlaceholder: 'Search...'
+                        }
+                    });
+                }
             },
             showLoaderOnConfirm: true,
             preConfirm: () => {

@@ -65,6 +65,7 @@ class PermissionSeeder extends Seeder
             'delete products' => 'Products',
             'clone products' => 'Products',
             'bulk upload product images' => 'Products',
+            'export product catalog' => 'Products',
 
             // Reports
             'view product reports' => 'Reports',
@@ -84,6 +85,7 @@ class PermissionSeeder extends Seeder
             'create purchases' => 'Purchases',
             'edit purchases' => 'Purchases',
             'delete purchases' => 'Purchases',
+            'return purchases' => 'Purchases',
             'edit purchases status' => 'Purchases',
             'edit purchases payment status' => 'Purchases',
 
@@ -113,6 +115,7 @@ class PermissionSeeder extends Seeder
             'view sales' => 'Sales',
             'create sales' => 'Sales',
             'edit sales' => 'Sales',
+            'return sales' => 'Sales',
             'edit sales status' => 'Sales',
             'edit sales payment status' => 'Sales',
 
@@ -152,6 +155,7 @@ class PermissionSeeder extends Seeder
             'view settings' => 'Settings',
             'edit settings' => 'Settings',
             'download backup' => 'Settings',
+
             // Past Date Records
             'edit past date records' => 'Past Date Records',
         ];

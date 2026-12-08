@@ -9,9 +9,12 @@ use App\Models\SubCategory;
 use App\Models\Product;
 use App\Models\Inventory;
 use App\Models\Location;
+use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\ProductImage;
 use App\Models\ProductVariant;
+use App\Models\Purchase;
+use App\Models\PurchaseBill;
 use App\Models\PurchaseBillItem;
 use App\Models\PurchaseItem;
 use App\Services\ActivityLogger;
@@ -111,6 +114,9 @@ class ProductController extends Controller
                 $q->where(function ($sub) use ($search) {
                     $sub->where('products.name', 'like', "%{$search}%")
                         ->orWhere('products.barcode', 'like', "%{$search}%")
+                        ->orWhereHas('variants', function ($variants) use ($search) {
+                            $variants->where('product_variants.barcode', 'like', "%{$search}%");
+                        })
                         ->orWhere('products.product_code', 'like', "%{$search}%");
                 });
             });
@@ -148,8 +154,8 @@ class ProductController extends Controller
             4 => 'barcode',
             5 => 'category',
             6 => 'stock',
-            7 => 'purchase_price',
-            8 => 'sale_price',
+            7 => 'sale_price',
+            8 => 'discount',
             9 => 'mrp',
             10 => 'status',
         ];
@@ -171,7 +177,9 @@ class ProductController extends Controller
                       ->leftJoin('categories as subcat', 'products.sub_category_id', '=', 'subcat.id')
                       ->select('products.*')
                       ->orderByRaw("COALESCE(subcat.name, cat.name) {$sortDir}");
-        } elseif (in_array($sortKey, ['id', 'name', 'barcode', 'purchase_price', 'sale_price', 'mrp', 'status'], true)) {
+        } elseif ($sortKey === 'discount') {
+            $baseQuery->orderByRaw("CASE WHEN products.mrp > 0 AND products.sale_price < products.mrp THEN ((products.mrp - products.sale_price) / products.mrp) ELSE 0 END {$sortDir}");
+        } elseif (in_array($sortKey, ['id', 'name', 'barcode', 'sale_price', 'mrp', 'status'], true)) {
             $baseQuery->orderBy("products.{$sortKey}", $sortDir);
         }
 
@@ -247,7 +255,7 @@ class ProductController extends Controller
 
             $variantsList = $product->type === 'variable'
                 ? $product->variants->filter(fn($v) => $v->attributeValue)
-                    ->map(fn($v) => ['id' => $v->id, 'value' => $v->attributeValue->value ?? ''])
+                    ->map(fn($v) => ['id' => $v->id, 'value' => $v->attributeValue->value ?? '', 'barcode' => $v->barcode])
                     ->values()->toArray()
                 : [];
 
@@ -312,8 +320,10 @@ class ProductController extends Controller
                 'category'       => !empty($product->subCategory->name) ? $product->subCategory->name : ($product->category->name ?? '-'),
                 'variations'     => $variationsStr,
                 'stock'          => $stock,
-                'purchase_price' => format_price($product->purchase_price),
                 'sale_price'     => format_price($product->display_sale_price),
+                'discount'       => (($mrpVal = (float)$product->display_mrp) > 0 && ($saleVal = (float)$product->display_sale_price) < $mrpVal)
+                    ? '<span class="badge bg-label-success">' . round((($mrpVal - $saleVal) / $mrpVal) * 100, 2) . '%</span>'
+                    : '<span class="badge bg-label-secondary">0%</span>',
                 'mrp'            => format_price($product->display_mrp),
                 'status'         => $status,
                 'actions'        => $actions,
@@ -374,7 +384,9 @@ class ProductController extends Controller
                 $variantLabel = null;
                 if (!empty($item['selected_variant_id'])) {
                     $selectedVariant = $product->variants->firstWhere('id', (int) $item['selected_variant_id']);
-                    $variantLabel = $selectedVariant?->attributeValue?->value;
+                    abort_unless($selectedVariant?->barcode, 422, 'The selected variant does not have a barcode.');
+                    $barcodeVal = $selectedVariant->barcode;
+                    $variantLabel = $selectedVariant->attributeValue?->value;
                 }
                 
                 $salePriceVal = $product->sale_price;
@@ -489,14 +501,14 @@ class ProductController extends Controller
         $isRestricted = (bool) $locationId;
 
         $product->load([
-            'category',
-            'subCategory',
-            'collection',
+            'category' => fn($q) => $q->whereNull('categories.deleted_at'),
+            'subCategory' => fn($q) => $q->whereNull('sub_categories.deleted_at'),
+            'collection' => fn($q) => $q->whereNull('collections.deleted_at'),
             'collections',
-            'images',
+            'allImages.variant.attributeValue.attribute',
             'createdBy',
-            'variants.attributeValue',
-            'inventories',
+            'variants.attributeValue.attribute',
+            'variants.images',
             'inventories.location'
         ]);
 
@@ -515,7 +527,12 @@ class ProductController extends Controller
         $locationId = $this->restrictedLocationId();
 
         $items = $this->purchaseHistoryQuery($product, $locationId)
-            ->with(['invoice.supplier', 'invoice.location', 'variant.attributeValue'])
+            ->with([
+                'invoice' => fn($q) => $q->whereNull('deleted_at'),
+                'invoice.supplier' => fn($q) => $q->whereNull('deleted_at'),
+                'invoice.location' => fn($q) => $q->whereNull('deleted_at'),
+                'variant.attributeValue' => fn($q) => $q->whereNull('deleted_at')
+            ])
             ->get();
 
         $statusColors = [1 => 'bg-label-secondary', 2 => 'bg-label-success', 3 => 'bg-label-danger'];
@@ -555,7 +572,12 @@ class ProductController extends Controller
         $locationId = $this->restrictedLocationId();
 
         $items = $this->transferHistoryQuery($product, $locationId)
-            ->with(['transfer.fromLocation', 'transfer.toLocation', 'variant.attributeValue'])
+            ->with([
+                'transfer' => fn($q) => $q->whereNull('deleted_at'),
+                'transfer.fromLocation' => fn($q) => $q->whereNull('deleted_at'),
+                'transfer.toLocation' => fn($q) => $q->whereNull('deleted_at'),
+                'variant.attributeValue' => fn($q) => $q->whereNull('deleted_at')
+            ])
             ->get();
 
         $statusColors = [1 => 'bg-label-secondary', 2 => 'bg-label-success', 3 => 'bg-label-danger'];
@@ -593,7 +615,12 @@ class ProductController extends Controller
         $locationId = $this->restrictedLocationId();
 
         $items = $this->saleHistoryQuery($product, $locationId)
-            ->with(['order.customer', 'order.location', 'variant.attributeValue'])
+            ->with([
+                'order' => fn($q) => $q->whereNull('deleted_at'),
+                'order.customer' => fn($q) => $q->whereNull('deleted_at'),
+                'order.location' => fn($q) => $q->whereNull('deleted_at'),
+                'variant.attributeValue' => fn($q) => $q->whereNull('deleted_at')
+            ])
             ->get();
 
         $statusColors = [1 => 'bg-label-secondary', 2 => 'bg-label-success', 3 => 'bg-label-info', 4 => 'bg-label-warning', 5 => 'bg-label-success', 6 => 'bg-label-danger'];
@@ -636,8 +663,11 @@ class ProductController extends Controller
     private function purchaseHistoryQuery(Product $product, ?int $locationId)
     {
         return PurchaseItem::where('product_id', $product->id)
+            ->whereNull('deleted_at')
             ->whereHas('invoice', function ($q) use ($locationId) {
-                $q->when($locationId, fn($sub) => $sub->where('location_id', $locationId));
+                $q->whereNull('deleted_at')
+                    ->where('status', '!=', Purchase::STATUS_CANCELLED)
+                    ->when($locationId, fn($sub) => $sub->where('location_id', $locationId));
             })
             ->latest();
     }
@@ -645,10 +675,13 @@ class ProductController extends Controller
     private function transferHistoryQuery(Product $product, ?int $locationId)
     {
         return PurchaseBillItem::where('product_id', $product->id)
+            ->whereNull('deleted_at')
             ->whereHas('transfer', function ($q) use ($locationId) {
-                $q->when($locationId, fn($sub) => $sub->where(function ($w) use ($locationId) {
-                    $w->where('from_location_id', $locationId)->orWhere('to_location_id', $locationId);
-                }));
+                $q->whereNull('deleted_at')
+                    ->where('status', '!=', PurchaseBill::STATUS_REJECTED)
+                    ->when($locationId, fn($sub) => $sub->where(function ($w) use ($locationId) {
+                        $w->where('from_location_id', $locationId)->orWhere('to_location_id', $locationId);
+                    }));
             })
             ->latest();
     }
@@ -656,8 +689,11 @@ class ProductController extends Controller
     private function saleHistoryQuery(Product $product, ?int $locationId)
     {
         return OrderItem::where('product_id', $product->id)
+            ->whereNull('deleted_at')
             ->whereHas('order', function ($q) use ($locationId) {
-                $q->when($locationId, fn($sub) => $sub->where('location_id', $locationId));
+                $q->whereNull('deleted_at')
+                    ->where('status', '!=', Order::STATUS_CANCELLED)
+                    ->when($locationId, fn($sub) => $sub->where('location_id', $locationId));
             })
             ->latest();
     }
@@ -749,7 +785,7 @@ class ProductController extends Controller
             'collection_ids'           => ['nullable', 'array'],
             'collection_ids.*'         => ['exists:collections,id'],
             'collection_id'            => ['nullable', 'exists:collections,id'],
-            'barcode'                  => ['required', 'string', 'max:100', 'unique:products,barcode'],
+            'barcode'                  => ['required', 'string', 'max:100', 'unique:products,barcode', 'unique:product_variants,barcode'],
             'description'              => ['nullable', 'string'],
             'additional_information'   => ['nullable', 'string'],
             'product_highlights'        => ['nullable', 'string'],
@@ -944,7 +980,7 @@ class ProductController extends Controller
                 $variants = json_decode($request->variants_json, true);
                 foreach ($variants as $item) {
                     $variantSizes = $request->has('pair_product') ? ($item['custom_sizes'] ?? []) : [];
-                    ProductVariant::create([
+                    $variant = ProductVariant::create([
                         'product_id'         => $product->id,
                         'attribute_value_id' => $item['attribute_value_id'],
                         'purchase_price'     => $item['purchase_price'] ?? 0,
@@ -952,6 +988,24 @@ class ProductController extends Controller
                         'status'             => ($item['status'] ?? 1) == 1 ? 1 : 2,
                         'custom_sizes'       => !empty($variantSizes) ? $variantSizes : null,
                     ]);
+
+                    if (!empty($item['images']) && is_array($item['images'])) {
+                        foreach ($item['images'] as $imgData) {
+                            $base64 = $imgData['base64'] ?? ($imgData['image_base64'] ?? null);
+                            if ($base64) {
+                                $imagePath = $this->saveBase64Image($base64, 'products', $product->barcode, $variant->barcode);
+                                if ($imagePath) {
+                                    ProductImage::create([
+                                        'product_id'         => $product->id,
+                                        'product_variant_id' => $variant->id,
+                                        'image_path'         => $imagePath,
+                                        'is_primary'         => !empty($imgData['is_primary']),
+                                        'created_by'         => auth()->id(),
+                                    ]);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -974,7 +1028,7 @@ class ProductController extends Controller
             ->orderBy('name')
             ->get();
         $attributes = \Cache::remember('active_attributes_list', 3600, fn() => Attribute::with('values')->where('status', 1)->orderBy('name')->get());
-        $product->load('images', 'variants.attributeValue', 'collections');
+        $product->load('images', 'variants.attributeValue', 'variants.images', 'collections');
         return view('products.edit', compact('product', 'categories', 'collections', 'subCategories', 'attributes'));
     }
 
@@ -989,7 +1043,7 @@ class ProductController extends Controller
             'collection_ids'           => ['nullable', 'array'],
             'collection_ids.*'         => ['exists:collections,id'],
             'collection_id'            => ['nullable', 'exists:collections,id'],
-            'barcode'                  => ['required', 'string', 'max:100', 'unique:products,barcode,' . $product->id],
+            'barcode'                  => ['required', 'string', 'max:100', 'unique:products,barcode,' . $product->id, 'unique:product_variants,barcode'],
             'description'              => ['nullable', 'string'],
             'additional_information'   => ['nullable', 'string'],
             'product_highlights'        => ['nullable', 'string'],
@@ -1288,18 +1342,69 @@ class ProductController extends Controller
 
                     if ($existingVariant = $existingVariants->get($attributeValueId)) {
                         $existingVariant->update($variantData);
+                        $variant = $existingVariant;
                     } else {
-                        ProductVariant::create($variantData + [
+                        $variant = ProductVariant::create($variantData + [
                             'product_id'         => $product->id,
                             'attribute_value_id' => $attributeValueId,
                         ]);
                     }
+
+                    if (isset($item['images']) && is_array($item['images'])) {
+                        $keptImageIds = [];
+                        foreach ($item['images'] as $imgData) {
+                            if (!empty($imgData['id'])) {
+                                $keptImageIds[] = (int) $imgData['id'];
+                                ProductImage::where('id', $imgData['id'])
+                                    ->where('product_variant_id', $variant->id)
+                                    ->update(['is_primary' => !empty($imgData['is_primary'])]);
+                            } elseif (!empty($imgData['base64'])) {
+                                $imagePath = $this->saveBase64Image($imgData['base64'], 'products', $product->barcode, $variant->barcode);
+                                if ($imagePath) {
+                                    $newImg = ProductImage::create([
+                                        'product_id'         => $product->id,
+                                        'product_variant_id' => $variant->id,
+                                        'image_path'         => $imagePath,
+                                        'is_primary'         => !empty($imgData['is_primary']),
+                                        'created_by'         => auth()->id(),
+                                    ]);
+                                    $keptImageIds[] = $newImg->id;
+                                }
+                            }
+                        }
+
+                        $deletedImages = ProductImage::where('product_variant_id', $variant->id)
+                            ->whereNotIn('id', $keptImageIds)
+                            ->get();
+                        foreach ($deletedImages as $delImg) {
+                            $filePath = public_path('uploads/' . $delImg->image_path);
+                            if (file_exists($filePath)) {
+                                @unlink($filePath);
+                            }
+                            $delImg->delete();
+                        }
+                    }
                 }
 
-                $deletedVariantIds = $product->variants()
+                $deletedVariants = $product->variants()
                     ->whereNotIn('attribute_value_id', $keptAttributeValueIds)
-                    ->pluck('id')
-                    ->toArray();
+                    ->get();
+                $deletedVariantIds = $deletedVariants->pluck('id')->toArray();
+                foreach ($deletedVariants as $delVar) {
+                    $delImages = ProductImage::where('product_variant_id', $delVar->id)->get();
+                    foreach ($delImages as $delImg) {
+                        $filePath = public_path('uploads/' . $delImg->image_path);
+                        if (file_exists($filePath)) {
+                            @unlink($filePath);
+                        }
+                        $delImg->delete();
+                    }
+                    $varDir = public_path('uploads/products/' . trim($product->barcode) . '/' . trim($delVar->barcode));
+                    if (is_dir($varDir)) {
+                        @rmdir($varDir);
+                    }
+                    $delVar->delete();
+                }
 
                 $stockMigrationInput = array_filter($request->input('stock_migration', []), fn($q) => (int)$q > 0);
 
@@ -1541,7 +1646,7 @@ class ProductController extends Controller
         $subCategories = SubCategory::where('category_id', $categoryId)
             ->where('status', 1)
             ->orderBy('name')
-            ->get(['id', 'name']);
+            ->get(['id', 'name', 'description', 'additional_information', 'product_highlights']);
 
         return response()->json($subCategories);
     }
@@ -1550,21 +1655,45 @@ class ProductController extends Controller
     {
         $this->authorize('view products');
 
+        $search = $request->q;
+
         $query = Product::where('status', 1)
-            ->when($request->q, function ($q) use ($request) {
-                $q->where(function ($sub) use ($request) {
-                    $sub->where('name', 'like', '%' . $request->q . '%')
-                        ->orWhere('barcode', 'like', '%' . $request->q . '%');
+            ->when($search, function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('name', 'like', '%' . $search . '%')
+                        ->orWhere('barcode', 'like', '%' . $search . '%')
+                        ->orWhereHas('variants', function ($vq) use ($search) {
+                            $vq->where('barcode', 'like', '%' . $search . '%');
+                        });
                 });
             })
+            ->with(['variants' => function ($vq) {
+                $vq->select(['id', 'product_id', 'barcode', 'attribute_value_id'])->with('attributeValue:id,value');
+            }])
             ->orderBy('name')
             ->limit(50)
             ->get(['id', 'name', 'barcode']);
 
-        return response()->json($query->map(function ($product) {
+        return response()->json($query->map(function ($product) use ($search) {
+            $matchedVar = null;
+            if ($search !== '' && $search !== null && $product->variants && $product->variants->isNotEmpty()) {
+                $matchedVar = $product->variants->first(function ($v) use ($search) {
+                    return !empty($v->barcode) && stripos($v->barcode, $search) !== false;
+                });
+            }
+
+            if ($matchedVar) {
+                $varLabel = $matchedVar->attributeValue ? ' - ' . $matchedVar->attributeValue->value : '';
+                $text = $product->name . ' (' . $matchedVar->barcode . $varLabel . ')';
+            } elseif ($product->barcode) {
+                $text = $product->name . ' (' . $product->barcode . ')';
+            } else {
+                $text = $product->name;
+            }
+
             return [
                 'id' => $product->id,
-                'text' => $product->barcode ? $product->name . ' (' . $product->barcode . ')' : $product->name,
+                'text' => $text,
                 'name' => $product->name,
             ];
         }));
@@ -1773,7 +1902,7 @@ class ProductController extends Controller
         }
     }
 
-    private function saveBase64Image($base64Data, $subDir = 'products', $barcode = null)
+    private function saveBase64Image($base64Data, $subDir = 'products', $barcode = null, $variantBarcode = null)
     {
         if (preg_match('/^data:image\/(\w+);base64,/', $base64Data, $type)) {
             $dataString = substr($base64Data, strpos($base64Data, ',') + 1);
@@ -1795,6 +1924,9 @@ class ProductController extends Controller
             $targetPath = $subDir;
             if ($barcode) {
                 $targetPath .= '/' . trim($barcode);
+            }
+            if ($variantBarcode) {
+                $targetPath .= '/' . trim($variantBarcode);
             }
             
             $dir = public_path('uploads/' . $targetPath);
@@ -1839,14 +1971,16 @@ class ProductController extends Controller
         return null;
     }
 
-    public function generateBarcodeImage($id)
+    public function generateBarcodeImage(Request $request, $id)
     {
         $product = Product::withTrashed()->find($id);
         if (!$product) {
             return response('Product Not Found', 404);
         }
 
-        $barcodeText = $product->barcode;
+        $barcodeText = $request->filled('variant_id')
+            ? $product->variants()->whereKey($request->integer('variant_id'))->value('barcode')
+            : $product->barcode;
         if (empty($barcodeText)) {
             return response('No Barcode Found', 404);
         }
@@ -1958,5 +2092,231 @@ class ProductController extends Controller
         Cache::forget('all_mapped_products_sales');
         Cache::forget('all_mapped_products_purchases');
         Cache::forget('all_mapped_products_bills');
+    }
+
+    public function catalogData(Request $request)
+    {
+        $this->authorize('export product catalog');
+
+        $search = trim($request->input('search.value', $request->input('search_value', '')));
+
+        $query = Product::with(['category', 'subCategory', 'primaryImage', 'images'])
+            ->whereHas('images', function ($q) {
+                $q->whereNotNull('image_path')->where('image_path', '!=', '');
+            })
+            ->when(!empty($search), function($q) use ($search) {
+                $q->where(function($sub) use ($search) {
+                    $sub->where('name', 'like', "%{$search}%")
+                        ->orWhere('barcode', 'like', "%{$search}%");
+                });
+            });
+
+        $totalRecords = Product::whereHas('images', function ($q) {
+            $q->whereNotNull('image_path')->where('image_path', '!=', '');
+        })->count();
+        $filteredRecords = $query->count();
+
+        $start = (int) $request->input('start', 0);
+        $length = (int) $request->input('length', 10);
+
+        $products = $query->orderBy('name', 'asc')
+            ->skip($start)
+            ->take($length)
+            ->get();
+
+        $data = $products->map(function ($p) {
+            return [
+                'id'                => $p->id,
+                'image_url'         => $p->primary_image_url,
+                'name'              => $p->name,
+                'barcode'           => $p->barcode ?? '-',
+                'category_name'     => $p->category?->name ?? '-',
+                'sub_category_name' => $p->subCategory?->name ?? '-',
+                'mrp'               => format_price($p->mrp),
+                'sale_price'        => format_price($p->sale_price),
+                'raw_mrp'           => (float) ($p->mrp ?? 0),
+                'raw_sale'          => (float) ($p->sale_price ?? 0),
+            ];
+        });
+
+        return response()->json([
+            'draw'            => (int) $request->input('draw', 1),
+            'recordsTotal'    => $totalRecords,
+            'recordsFiltered' => $filteredRecords,
+            'data'            => $data,
+        ]);
+    }
+
+    public function catalogAllIds(Request $request)
+    {
+        $this->authorize('export product catalog');
+
+        $search = trim($request->input('search.value', $request->input('search_value', '')));
+
+        $ids = Product::query()
+            ->whereHas('images', function ($q) {
+                $q->whereNotNull('image_path')->where('image_path', '!=', '');
+            })
+            ->when(!empty($search), function($q) use ($search) {
+                $q->where(function($sub) use ($search) {
+                    $sub->where('name', 'like', "%{$search}%")
+                        ->orWhere('barcode', 'like', "%{$search}%");
+                });
+            })
+            ->pluck('id')
+            ->toArray();
+
+        return response()->json(['ids' => $ids]);
+    }
+
+    public function exportCatalogPdf(Request $request)
+    {
+        $this->authorize('export product catalog');
+
+        $request->validate([
+            'product_ids'   => 'required|array|min:1',
+            'product_ids.*' => 'integer|exists:products,id',
+            'price_display' => 'required|in:both,mrp,sale,none',
+        ]);
+
+        $productIds = $request->input('product_ids', []);
+        $priceDisplay = $request->input('price_display', 'both');
+
+        $products = Product::with(['category', 'subCategory', 'primaryImage', 'images'])
+            ->whereHas('images', function ($q) {
+                $q->whereNotNull('image_path')->where('image_path', '!=', '');
+            })
+            ->whereIn('id', $productIds)
+            ->orderBy('name', 'asc')
+            ->get();
+
+        $items = [];
+        foreach ($products as $product) {
+            $imagesBase64 = $this->resolveAllProductImagesBase64($product);
+
+            if (empty($imagesBase64)) {
+                $items[] = [
+                    'id'           => $product->id,
+                    'name'         => $product->name,
+                    'barcode'      => $product->barcode ?? '-',
+                    'image_base64' => '',
+                    'category'     => $product->category?->name ?? '',
+                    'sub_category' => $product->subCategory?->name ?? '',
+                    'is_first'     => true,
+                    'mrp'          => format_price($product->mrp),
+                    'sale_price'   => format_price($product->sale_price),
+                    'raw_mrp'      => (float) ($product->mrp ?? 0),
+                    'raw_sale'     => (float) ($product->sale_price ?? 0),
+                ];
+                continue;
+            }
+
+            foreach ($imagesBase64 as $idx => $imageBase64) {
+                $items[] = [
+                    'id'           => $product->id,
+                    'name'         => $product->name,
+                    'barcode'      => $product->barcode ?? '-',
+                    'image_base64' => $imageBase64,
+                    'category'     => $product->category?->name ?? '',
+                    'sub_category' => $product->subCategory?->name ?? '',
+                    'is_first'     => ($idx === 0),
+                    'mrp'          => format_price($product->mrp),
+                    'sale_price'   => format_price($product->sale_price),
+                    'raw_mrp'      => (float) ($product->mrp ?? 0),
+                    'raw_sale'     => (float) ($product->sale_price ?? 0),
+                ];
+            }
+        }
+
+        $priceLabel = match ($priceDisplay) {
+            'both' => 'Both MRP & Sale Price',
+            'mrp'  => 'MRP Only',
+            'sale' => 'Sale Price Only',
+            'none' => 'No Price',
+        };
+
+        ActivityLogger::log(
+            'Products',
+            'export',
+            null,
+            null,
+            ['count' => count($products), 'price_display' => $priceDisplay],
+            'Product catalog PDF exported (' . count($products) . ' products, Price: ' . $priceLabel . ')'
+        );
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('products.catalog_pdf', [
+            'items'        => $items,
+            'priceDisplay' => $priceDisplay,
+            'generatedAt'  => now()->format('d M Y, h:i A'),
+            'totalCount'   => count($items),
+        ])
+        ->setPaper('a4', 'portrait')
+        ->setOption('isRemoteEnabled', true)
+        ->setOption('isHtml5ParserEnabled', true);
+
+        return $pdf->download('product-catalog-' . date('Ymd-His') . '.pdf');
+    }
+
+    private function resolveProductImageBase64FromPath(string $imagePath): string
+    {
+        if (empty($imagePath)) {
+            return '';
+        }
+
+        $fullPath = public_path('uploads/' . $imagePath);
+        if (!file_exists($fullPath) || !is_file($fullPath)) {
+            return '';
+        }
+
+        $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
+
+        if ($ext === 'webp' && function_exists('imagecreatefromwebp')) {
+            $im = @imagecreatefromwebp($fullPath);
+            if ($im) {
+                ob_start();
+                imagepng($im);
+                $imData = ob_get_clean();
+                imagedestroy($im);
+                if ($imData) {
+                    return 'data:image/png;base64,' . base64_encode($imData);
+                }
+            }
+        }
+
+        $mime = ($ext === 'png') ? 'image/png' : (($ext === 'gif') ? 'image/gif' : 'image/jpeg');
+        $content = @file_get_contents($fullPath);
+        if ($content) {
+            return 'data:' . $mime . ';base64,' . base64_encode($content);
+        }
+
+        return '';
+    }
+
+    private function resolveAllProductImagesBase64(Product $product): array
+    {
+        $images = [];
+
+        if ($product->relationLoaded('images') && $product->images->isNotEmpty()) {
+            foreach ($product->images as $img) {
+                if (!empty($img->image_path)) {
+                    $b64 = $this->resolveProductImageBase64FromPath($img->image_path);
+                    if (!empty($b64)) {
+                        $images[] = $b64;
+                    }
+                }
+            }
+        }
+
+        if (empty($images)) {
+            $primary = $product->primaryImage ?? null;
+            if ($primary && !empty($primary->image_path)) {
+                $b64 = $this->resolveProductImageBase64FromPath($primary->image_path);
+                if (!empty($b64)) {
+                    $images[] = $b64;
+                }
+            }
+        }
+
+        return $images;
     }
 }

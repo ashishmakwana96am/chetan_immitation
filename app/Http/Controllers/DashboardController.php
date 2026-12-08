@@ -271,7 +271,7 @@ class DashboardController extends Controller
                 'total_pending_payment' => $totalPending,
                 'pending' => Order::where('order_type', 'sale')->where('location_id', $locationId)->where('status', Order::STATUS_PENDING)->count(),
                 'approve' => Order::where('order_type', 'sale')->where('location_id', $locationId)->whereIn('status', [2, 3, 4, 5])->count(),
-                'decline' => Order::where('order_type', 'sale')->where('location_id', $locationId)->where('status', Order::STATUS_DECLINE)->count(),
+                'decline' => Order::where('order_type', 'sale')->where('location_id', $locationId)->where('status', Order::STATUS_CANCELLED)->count(),
             ];
 
             $customerOutstandingBalance = (float) CustomerBalance::whereHas('customer', fn($q) => $q->where('is_credit_customer', true)->where('location_id', $locationId))->sum('balance');
@@ -396,13 +396,13 @@ class DashboardController extends Controller
         return [$totalAmount, $totalMrp];
     }
 
-    private function stockMultiplierFor(Product $product, ?string $pairType, $customSizeValue = null): float
+    private function stockMultiplierFor(?Product $product, ?string $pairType, $customSizeValue = null): float
     {
         if ($customSizeValue !== null && $customSizeValue !== '' && (float) $customSizeValue > 0) {
             return (float) $customSizeValue;
         }
 
-        if (!$product->pair_product) {
+        if (!$product || !$product->pair_product) {
             return 1.0;
         }
 

@@ -24,6 +24,55 @@
         #bulkActionsDropdownBtn.no-caret::after {
             display: none !important;
         }
+        #bulkActionsDropdownContainer .dropdown-item:hover,
+        #bulkActionsDropdownContainer .dropdown-item:focus,
+        #bulkActionsDropdownContainer .dropdown-item:active {
+            background-color: rgba(67, 89, 113, 0.06) !important;
+            color: #566a7f !important;
+        }
+        .catalog-price-pill {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0.45rem 1.15rem;
+            font-size: 0.8125rem;
+            font-weight: 500;
+            color: #566a7f;
+            background-color: #f8f9fa;
+            border: 1px solid #dbdade;
+            border-radius: 50rem;
+            cursor: pointer;
+            transition: all 0.2s ease-in-out;
+            user-select: none;
+            line-height: 1.2;
+            white-space: nowrap;
+        }
+        .catalog-price-pill:hover {
+            border-color: #B4771E;
+            color: #B4771E;
+            background-color: #ffffff;
+        }
+        .btn-check:checked + .catalog-price-pill,
+        .catalog-price-pill.active {
+            background-color: #B4771E !important;
+            border-color: #B4771E !important;
+            color: #ffffff !important;
+            font-weight: 600;
+            box-shadow: 0 2px 4px rgba(180, 119, 30, 0.25);
+        }
+        #btnOpenProductCatalog:focus {
+            background-color: transparent !important;
+            color: #B4771E !important;
+            box-shadow: none !important;
+        }
+        #catalogProductsTable_wrapper .dataTables_filter label {
+            font-weight: 500;
+            color: #566a7f;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 0;
+        }
 
         /* Desktop: Standard Dropdown Menu */
         #filterDropdownContainer {
@@ -211,6 +260,13 @@
                             <i class="ti ti-printer me-2 fs-5 text-primary"></i> <span>Bulk Print Barcodes</span>
                         </a>
                     </li>
+                    @can('export products')
+                    <li>
+                        <a class="dropdown-item d-flex align-items-center py-2" href="javascript:void(0);" id="bulkActionExportProducts">
+                            <i class="ti ti-file-spreadsheet me-2 fs-5 text-success"></i> <span>Export Products</span>
+                        </a>
+                    </li>
+                    @endcan
                     <li>
                         <a class="dropdown-item d-flex align-items-center py-2" href="javascript:void(0);" id="bulkActionHideWebsite">
                             <i class="ti ti-eye-off me-2 fs-5 text-danger"></i> <span>Hide from Website</span>
@@ -367,9 +423,21 @@
                 </div>
             </div>
 
+            @can('export product catalog')
+                <button type="button" class="btn btn-outline-primary" id="btnOpenProductCatalog">
+                    <i class="ti ti-book-2 me-1"></i> Catalog
+                </button>
+            @endcan
+
             @can('bulk upload product images')
                 <button type="button" class="btn btn-outline-primary" id="bulkImageUploadBtn">
                     <i class="ti ti-file-zip me-1"></i> Bulk Image Upload
+                </button>
+            @endcan
+
+            @can('export products')
+                <button type="button" class="btn btn-outline-primary" id="btnExportProducts">
+                    <i class="ti ti-file-spreadsheet me-1"></i> Export
                 </button>
             @endcan
             @can('create products')
@@ -395,8 +463,8 @@
                         <th>Barcode</th>
                         <th>Category</th>
                         <th>Stock</th>
-                        <th>Purchase Price</th>
                         <th>Sale Price</th>
+                        <th>Discount (%)</th>
                         <th>MRP</th>
                         <th>Status</th>
                         <th>Actions</th>
@@ -405,6 +473,62 @@
             </table>
         </div>
     </div>
+
+    @can('export product catalog')
+        <div class="offcanvas offcanvas-end" id="productCatalogOffcanvas" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" style="width: 50vw; min-width: 480px; max-width: 100vw;">
+            <div class="offcanvas-header border-bottom">
+                <h5 class="offcanvas-title">Product Catalog Export</h5>
+                <button type="button" class="btn-close text-reset" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+            </div>
+            <div class="offcanvas-body p-3 d-flex flex-column" style="overflow-y: auto;">
+                <div class="card border shadow-none mb-3">
+                    <div class="card-body p-3">
+                        <label class="form-label fw-bold text-dark mb-2 d-flex align-items-center">
+                            <i class="ti ti-currency-rupee me-1 text-primary"></i> Price Display Option
+                        </label>
+                        <div class="d-flex flex-wrap gap-2">
+                            <input type="radio" class="btn-check" name="catalog_price_option" id="priceOptBoth" value="both" checked autocomplete="off" />
+                            <label class="catalog-price-pill active" for="priceOptBoth">Both MRP &amp; Sale (₹)</label>
+
+                            <input type="radio" class="btn-check" name="catalog_price_option" id="priceOptSale" value="sale" autocomplete="off" />
+                            <label class="catalog-price-pill" for="priceOptSale">Sale Price Only (₹)</label>
+
+                            <input type="radio" class="btn-check" name="catalog_price_option" id="priceOptMrp" value="mrp" autocomplete="off" />
+                            <label class="catalog-price-pill" for="priceOptMrp">MRP Only (₹)</label>
+
+                            <input type="radio" class="btn-check" name="catalog_price_option" id="priceOptNone" value="none" autocomplete="off" />
+                            <label class="catalog-price-pill" for="priceOptNone">No Price (Hide)</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="d-flex align-items-center justify-content-end mb-2 px-1">
+                    <span class="badge bg-label-primary rounded-pill px-3 py-2 fw-semibold" id="catalogSelectedBadge" style="font-size: 0.8rem;">
+                        0 selected
+                    </span>
+                </div>
+
+                <div class="card-datatable table-responsive flex-grow-1">
+                    <table class="table border-top w-100" id="catalogProductsTable">
+                        <thead>
+                            <tr>
+                                <th style="width: 30px;"><input type="checkbox" class="form-check-input" id="catalogMasterCheck"></th>
+                                <th style="width: 45px;">Image</th>
+                                <th>Product</th>
+                                <th>Sub Category</th>
+                                <th class="text-end">Price</th>
+                            </tr>
+                        </thead>
+                    </table>
+                </div>
+            </div>
+
+            <div class="d-flex gap-2 p-3 border-top mt-auto bg-white">
+                <button type="button" class="btn btn-primary w-50" id="btnTriggerCatalogPdf">Export PDF Catalog</button>
+                <button type="button" class="btn btn-label-secondary w-50" data-bs-dismiss="offcanvas">Cancel</button>
+            </div>
+        </div>
+    @endcan
 
     @can('bulk upload product images')
         <div class="offcanvas offcanvas-end" id="bulkImageOffcanvas" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" style="width: 600px; max-width: 100vw;">
@@ -554,7 +678,6 @@
                 setTimeout(updateSubCatSummary, 100);
             }
 
-            // Prevent Bootstrap dropdown from closing while Select2 dropdown is open
             $('#filterDropdownContainer').on('hide.bs.dropdown', function (e) {
                 if (isForceClosing) {
                     return true;
@@ -565,7 +688,6 @@
                 }
             });
 
-            // Prevent touch and click event propagation from closing dropdown when interacting inside Select2
             $(document).on('click mousedown touchstart pointerdown', '.select2-selection__clear, #filterDropdownContainer .select2-container, #filterDropdownContainer .select2-dropdown, .select2-results, .select2-search', function (e) {
                 e.stopPropagation();
             });
@@ -653,6 +775,7 @@
                 $subSelect.val(validSelected).trigger('change');
             });
 
+            const selectedProductsMap = new Map();
             const columns = [];
             columns.push(
                 { 
@@ -661,6 +784,7 @@
                     searchable: false,
                     width: '3%',
                     render: function (data, type, row) {
+                        const isChecked = selectedProductsMap.has(String(row.id)) ? 'checked' : '';
                         const variationsEscaped = (row.variations ?? '').replace(/"/g, '&quot;');
                         const categoryEscaped = (row.category ?? '').replace(/"/g, '&quot;');
                         const salePriceEscaped = (row.sale_price ?? '').replace(/"/g, '&quot;');
@@ -668,6 +792,7 @@
                         const variantsListEscaped = (row.variants_list && row.variants_list.length ? JSON.stringify(row.variants_list) : '').replace(/"/g, '&quot;');
                         return `<input type="checkbox" class="form-check-input product-select-checkbox"
                             value="${row.id}"
+                            ${isChecked}
                             data-barcode="${row.raw_barcode}"
                             data-name="${(row.name ?? '').replace(/"/g, '&quot;')}"
                             data-category="${categoryEscaped}"
@@ -685,8 +810,8 @@
                 { data: 'barcode'},
                 { data: 'category' },
                 { data: 'stock' },
-                { data: 'purchase_price' },
                 { data: 'sale_price' },
+                { data: 'discount' },
                 { data: 'mrp' },
                 { data: 'status',         orderable: false },
                 { data: 'actions',        orderable: false },
@@ -719,9 +844,6 @@
                 columns    : columns,
             });
 
-            // The bundled DataTables build doesn't reliably clear its own
-            // processing indicator on this table (it stays display:block after
-            // draw completes), so hide it explicitly once each draw is done.
             table.on('draw.dt', function () {
                 $('#productsTable_processing').css('display', 'none');
             });
@@ -801,8 +923,6 @@
             window.viewBarcode = function(barcode, productId) {
                 const barcodeUrl = '{{ route('admin.products.barcode', ':id') }}'.replace(':id', productId);
 
-                // The action button HTML comes from the server with only barcode + id,
-                // so pull the rest (mrp/product_code/name) from the already-loaded row data.
                 const rowData = table.rows().data().toArray().find(r => String(r.id) === String(productId)) || {};
                 const rowCategory = rowData.category ?? '';
                 const rowVariations = rowData.variations ?? '';
@@ -825,13 +945,13 @@
                 }
 
                 // Variant select for variable products
-                const variantsList = rowData.variants_list || [];
+                const variantsList = (rowData.variants_list || []).filter(v => v.barcode);
                 let variantSelectHtml = '';
                 if (variantsList.length > 0) {
                     variantSelectHtml += '<div class="form-group mb-3 text-start">';
                     variantSelectHtml += '  <label for="printVariantSelect" class="form-label fw-medium text-secondary small">Select Variant</label>';
                     variantSelectHtml += '  <select id="printVariantSelect" class="form-select">';
-                    variantSelectHtml += '  <option value="">-- Select Varient --</option>';
+                    variantSelectHtml += '  <option value="">Main Product Barcode</option>';
                     variantsList.forEach(function(v) {
                         variantSelectHtml += `<option value="${v.id}">${v.value}</option>`;
                     });
@@ -862,7 +982,7 @@
                                             <div class="mb-2">
                                                 <img id="barcodeImage" src="${barcodeUrl}" alt="Barcode" class="img-fluid" style="max-height: 80px;">
                                             </div>
-                                            <p class="fw-bold mb-0 text-dark font-monospace fs-5">${barcode}</p>
+                                            <p id="barcodePreviewCode" class="fw-bold mb-0 text-dark font-monospace fs-5">${barcode}</p>
                                         </div>
                                         
                                         ${customSizeSelectHtml}
@@ -892,6 +1012,11 @@
                 const $img = $('#barcodeImage');
                 const $printBtn = $('#printBarcodeBtn');
                 const $printQty = $('#printQty');
+                $('#printVariantSelect').on('change', function () {
+                    const variant = variantsList.find(item => String(item.id) === this.value);
+                    $('#barcodePreviewCode').text(variant?.barcode || barcode);
+                    $img.attr('src', variant?.barcode ? `${barcodeUrl}?variant_id=${variant.id}` : barcodeUrl);
+                });
                 
                 // Show content when image loads
                 $img.on('load', function() {
@@ -919,30 +1044,64 @@
                 });
             };
 
-            // Checkbox selection behavior
             $(document).on('change', '#selectAllProducts', function() {
-                const checked = this.checked;
+                const isChecked = this.checked;
                 $('.product-select-checkbox').each(function() {
-                    this.checked = checked;
+                    this.checked = isChecked;
+                    const id = String($(this).val());
+                    if (isChecked) {
+                        selectedProductsMap.set(id, {
+                            id: id,
+                            barcode: $(this).data('barcode'),
+                            name: $(this).data('name'),
+                            category: $(this).data('category'),
+                            variations: $(this).data('variations'),
+                            salePrice: $(this).data('sale-price'),
+                            pairProduct: parseInt($(this).data('pair-product')) || 0,
+                            pairMode: $(this).data('pair-mode') || '',
+                            customSizes: $(this).data('custom-sizes'),
+                            variantsList: $(this).data('variants-list')
+                        });
+                    } else {
+                        selectedProductsMap.delete(id);
+                    }
                 });
                 toggleBulkActionsDropdown();
             });
 
             $(document).on('change', '.product-select-checkbox', function() {
-                const totalCheckboxes = $('.product-select-checkbox').length;
-                const checkedCheckboxes = $('.product-select-checkbox:checked').length;
-                $('#selectAllProducts').prop('checked', totalCheckboxes === checkedCheckboxes && totalCheckboxes > 0);
+                const id = String($(this).val());
+                if (this.checked) {
+                    selectedProductsMap.set(id, {
+                        id: id,
+                        barcode: $(this).data('barcode'),
+                        name: $(this).data('name'),
+                        category: $(this).data('category'),
+                        variations: $(this).data('variations'),
+                        salePrice: $(this).data('sale-price'),
+                        pairProduct: parseInt($(this).data('pair-product')) || 0,
+                        pairMode: $(this).data('pair-mode') || '',
+                        customSizes: $(this).data('custom-sizes'),
+                        variantsList: $(this).data('variants-list')
+                    });
+                } else {
+                    selectedProductsMap.delete(id);
+                }
+                const currentCheckboxes = $('.product-select-checkbox');
+                const checkedOnPage = currentCheckboxes.filter(':checked');
+                $('#selectAllProducts').prop('checked', currentCheckboxes.length > 0 && currentCheckboxes.length === checkedOnPage.length);
                 toggleBulkActionsDropdown();
             });
 
-            // When Datatable redraws (e.g. pagination, sorting), reset Select All & checkboxes
             table.on('draw', function() {
-                $('#selectAllProducts').prop('checked', false);
+                const currentCheckboxes = $('.product-select-checkbox');
+                const checkedOnPage = currentCheckboxes.filter(':checked');
+                $('#selectAllProducts').prop('checked', currentCheckboxes.length > 0 && currentCheckboxes.length === checkedOnPage.length);
                 toggleBulkActionsDropdown();
             });
 
             function toggleBulkActionsDropdown() {
-                const checkedCount = $('.product-select-checkbox:checked').length;
+                const checkedCount = selectedProductsMap.size;
                 if (checkedCount > 0) {
                     $('#bulkActionsDropdownContainer').removeClass('d-none');
                     $('#bulkActionsBtnText').text(`Bulk Actions (${checkedCount})`);
@@ -951,19 +1110,117 @@
                 }
             }
 
-            // 1. Bulk Action: Print Barcodes
             $(document).on('click', '#bulkActionPrintBarcodes', function() {
                 openBulkBarcodeModal();
             });
 
-            // 2 & 3. Bulk Action: Hide from Website / Show on Website
+            function runProductExport() {
+                const checkedIds = Array.from(selectedProductsMap.keys());
+
+                if (window.showAjaxLoader) {
+                    $('.loader-status').text('Exporting Products');
+                    window.showAjaxLoader();
+                }
+
+                const formData = new FormData();
+                formData.append('_token', '{{ csrf_token() }}');
+                if (checkedIds.length > 0) {
+                    checkedIds.forEach(function(id) {
+                        formData.append('product_ids[]', id);
+                    });
+                } else {
+                    const catVal = $('#filter-category').val();
+                    if (catVal) formData.append('category_id', catVal);
+
+                    const subCats = $('#filter-sub-category').val();
+                    if (subCats && subCats.length) {
+                        subCats.forEach(function(id) {
+                            formData.append('sub_category_ids[]', id);
+                        });
+                    }
+
+                    const collVal = $('#filter-collection').val();
+                    if (collVal) formData.append('collection_id', collVal);
+
+                    const statusVal = $('#filter-status').val();
+                    if (statusVal) formData.append('status', statusVal);
+
+                    const hideVal = $('#filter-hide-from-website').val();
+                    if (hideVal) formData.append('hide_from_website', hideVal);
+
+                    const pTypeVal = $('#filter-product-type').val();
+                    if (pTypeVal) formData.append('product_type', pTypeVal);
+
+                    const saleVal = $('#filter-sale-product').val();
+                    if (saleVal) formData.append('sale_product', saleVal);
+
+                    const searchVal = $('#productsTable_filter input').val();
+                    if (searchVal) formData.append('search', searchVal);
+                }
+
+                fetch('{{ route('admin.products.export') }}', {
+                    method: 'POST',
+                    body: formData
+                })
+                .then(function(response) {
+                    if (!response.ok) {
+                        return response.json().then(function(err) {
+                            throw new Error(err.message || 'Export failed');
+                        }).catch(function() {
+                            throw new Error('Export failed');
+                        });
+                    }
+                    const disposition = response.headers.get('Content-Disposition');
+                    let filename = 'products_export.xlsx';
+                    if (disposition && disposition.indexOf('filename=') !== -1) {
+                        const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+                        if (match != null && match[1]) {
+                            filename = match[1].replace(/['"]/g, '');
+                        }
+                    }
+                    return response.blob().then(function(blob) {
+                        return { blob: blob, filename: filename };
+                    });
+                })
+                .then(function(res) {
+                    const url = window.URL.createObjectURL(res.blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.URL.revokeObjectURL(url);
+
+                    toastr.success('Products exported successfully.');
+                    selectedProductsMap.clear();
+                    $('#selectAllProducts').prop('checked', false);
+                    $('.product-select-checkbox').prop('checked', false);
+                    toggleBulkActionsDropdown();
+                    if (table) {
+                        table.ajax.reload(null, false);
+                    }
+                })
+                .catch(function(err) {
+                    toastr.error(err.message || 'Failed to export products.');
+                })
+                .finally(function() {
+                    if (window.hideAjaxLoader) {
+                        window.hideAjaxLoader();
+                        $('.loader-status').text('Loading');
+                    }
+                });
+            }
+
+            $(document).on('click', '#btnExportProducts, #bulkActionExportProducts', function() {
+                $(this).blur();
+                runProductExport();
+            });
+
             $(document).on('click', '#bulkActionHideWebsite, #bulkActionShowWebsite', function() {
                 const isHide = $(this).attr('id') === 'bulkActionHideWebsite';
                 const actionLabel = isHide ? 'Hide from Website' : 'Show on Website';
-                const checkedIds = [];
-                $('.product-select-checkbox:checked').each(function() {
-                    checkedIds.push($(this).val());
-                });
+                const checkedIds = Array.from(selectedProductsMap.keys());
 
                 if (checkedIds.length === 0) {
                     toastr.warning('Please select at least one product.');
@@ -994,6 +1251,7 @@
                             },
                             success: function(response) {
                                 toastr.success(response.message);
+                                selectedProductsMap.clear();
                                 table.draw(false);
                             },
                             error: function(xhr) {
@@ -1005,28 +1263,27 @@
                 });
             });
 
-            // Function to open Bulk Print Barcode modal
             function openBulkBarcodeModal() {
                 $('#bulkBarcodeModal').remove();
                 
                 let listHtml = '';
-                $('.product-select-checkbox:checked').each(function() {
-                    const id = $(this).val();
-                    const barcode = $(this).data('barcode');
-                    const name = $(this).data('name');
-                    const category = $(this).data('category');
-                    const variations = $(this).data('variations');
-                    const salePrice = $(this).data('sale-price');
-                    const pairProduct = parseInt($(this).data('pair-product')) || 0;
-                    const pairMode = $(this).data('pair-mode') || '';
-                    const rawCustomSizes = $(this).data('custom-sizes');
+                selectedProductsMap.forEach(function(item) {
+                    const id = item.id;
+                    const barcode = item.barcode;
+                    const name = item.name;
+                    const category = item.category;
+                    const variations = item.variations;
+                    const salePrice = item.salePrice;
+                    const pairProduct = parseInt(item.pairProduct) || 0;
+                    const pairMode = item.pairMode || '';
+                    const rawCustomSizes = item.customSizes;
                     let customSizes = [];
                     if (rawCustomSizes) {
                         try {
                             customSizes = typeof rawCustomSizes === 'string' ? JSON.parse(rawCustomSizes) : rawCustomSizes;
                         } catch(e){}
                     }
-                    const rawVariantsList = $(this).data('variants-list');
+                    const rawVariantsList = item.variantsList;
                     let variantsList = [];
                     if (rawVariantsList) {
                         try {
@@ -1046,11 +1303,12 @@
                     }
 
                     let variantSelectBulkHtml = '';
-                    if (variantsList && variantsList.length > 0) {
+                    const printableVariants = (variantsList || []).filter(v => v.barcode);
+                    if (printableVariants.length > 0) {
                         variantSelectBulkHtml = '<div class="mt-1 d-flex align-items-center gap-1"><small class="text-secondary fw-medium">Variant:</small><select class="form-select form-select-sm bulk-item-variant-select" style="width: auto; min-width: 110px;">';
-                        variantSelectBulkHtml += '<option value="">-- All --</option>';
-                        variantsList.forEach(function(v) {
-                            variantSelectBulkHtml += `<option value="${v.id}">${v.value}</option>`;
+                        variantSelectBulkHtml += '<option value="">Main Product Barcode</option>';
+                        printableVariants.forEach(function(v) {
+                            variantSelectBulkHtml += $('<option>').attr({ value: v.id, 'data-barcode': v.barcode }).text(v.value).prop('outerHTML');
                         });
                         variantSelectBulkHtml += '</select></div>';
                     }
@@ -1062,7 +1320,7 @@
                                 ${customSizeSelectHtml}
                                 ${variantSelectBulkHtml}
                             </td>
-                            <td><code>${barcode}</code></td>
+                            <td><code class="bulk-item-barcode">${barcode}</code></td>
                             <td>
                                 <input type="number" class="form-control form-control-sm bulk-item-qty" value="1" min="1" max="100">
                             </td>
@@ -1121,6 +1379,12 @@
                 $('.bulk-item-qty').val(val);
             });
 
+            $(document).on('change', '.bulk-item-variant-select', function() {
+                const $row = $(this).closest('.bulk-item-row');
+                const variantBarcode = $(this).find(':selected').attr('data-barcode');
+                $row.find('.bulk-item-barcode').text(variantBarcode ?? $row.attr('data-barcode'));
+            });
+
             // Start bulk printing
             $(document).on('click', '#startBulkPrintBtn', function() {
                 const items = [];
@@ -1157,6 +1421,264 @@
             $(document).on('click', '#productImportBtn', function () {
                 const offcanvasEl = document.getElementById('productImportOffcanvas');
                 bootstrap.Offcanvas.getOrCreateInstance(offcanvasEl).show();
+            });
+
+            $(document).on('click', '#btnOpenProductCatalog', function () {
+                const offcanvasEl = document.getElementById('productCatalogOffcanvas');
+                bootstrap.Offcanvas.getOrCreateInstance(offcanvasEl).show();
+                $(this).blur();
+            });
+
+            let catalogDataTableInstance = null;
+            let catalogSelectedIds = new Set();
+
+            function initCatalogDataTable() {
+                if ($.fn.DataTable.isDataTable('#catalogProductsTable')) {
+                    $('#catalogProductsTable').DataTable().destroy();
+                }
+
+                $('#catalogProductsTable').off('preXhr.dt').on('preXhr.dt', function (e) {
+                    e.stopPropagation();
+                });
+
+                catalogDataTableInstance = $('#catalogProductsTable').DataTable({
+                    processing: true,
+                    serverSide: true,
+                    ordering: false,
+                    pageLength: 10,
+                    lengthMenu: [10, 25, 50, 100],
+                    ajax: {
+                        url: '{{ route('admin.products.catalog.data') }}'
+                    },
+                    columns: [
+                        {
+                            data: 'id',
+                            orderable: false,
+                            searchable: false,
+                            render: function (data, type, row) {
+                                const isChecked = catalogSelectedIds.has(parseInt(row.id)) ? 'checked' : '';
+                                return `<input type="checkbox" class="form-check-input catalog-row-check" value="${row.id}" ${isChecked}>`;
+                            }
+                        },
+                        {
+                            data: 'image_url',
+                            orderable: false,
+                            searchable: false,
+                            render: function (data, type, row) {
+                                return `<img src="${row.image_url}" class="rounded border" style="width: 36px; height: 36px; object-fit: cover;">`;
+                            }
+                        },
+                        {
+                            data: 'name',
+                            render: function (data, type, row) {
+                                return `<div>
+                                    <div class="fw-semibold text-dark text-truncate" style="max-width: 200px;" title="${row.name}">${row.name}</div>
+                                    <div class="text-muted" style="font-size: 0.72rem;">${row.barcode || '-'}</div>
+                                </div>`;
+                            }
+                        },
+                        {
+                            data: 'sub_category_name',
+                            render: function (data, type, row) {
+                                return `<span class="badge bg-label-secondary" style="font-size: 0.72rem;">${row.sub_category_name || '-'}</span>`;
+                            }
+                        },
+                        {
+                            data: 'sale_price',
+                            className: 'text-end',
+                            render: function (data, type, row) {
+                                const hasHigherMrp = (parseFloat(row.raw_mrp) || 0) > (parseFloat(row.raw_sale) || 0);
+                                if (hasHigherMrp) {
+                                    return `<div>
+                                        <div class="fw-semibold text-primary">${row.sale_price}</div>
+                                        <div class="text-muted text-decoration-line-through" style="font-size: 0.72rem;">${row.mrp}</div>
+                                    </div>`;
+                                }
+                                return `<div>
+                                    <div class="fw-semibold text-primary">${row.sale_price}</div>
+                                </div>`;
+                            }
+                        }
+                    ],
+                    language: {
+                        search: "Search:",
+                        searchPlaceholder: "Search name / barcode...",
+                        processing: '<div class="text-center py-4"><div class="spinner-border text-primary" role="status" style="width: 2rem; height: 2rem;"><span class="visually-hidden">Loading...</span></div></div>'
+                    },
+                    drawCallback: function () {
+                        updateCatalogMasterCheckState();
+                    }
+                });
+            }
+
+            function updateCatalogMasterCheckState() {
+                const totalRows = $('.catalog-row-check').length;
+                const checkedRows = $('.catalog-row-check:checked').length;
+                $('#catalogMasterCheck').prop('checked', totalRows > 0 && totalRows === checkedRows);
+            }
+
+            function updateCatalogBadge() {
+                const count = catalogSelectedIds.size;
+                $('#catalogSelectedBadge').text(`${count} selected`);
+            }
+
+            $(document).on('change', '.catalog-row-check', function () {
+                const id = parseInt($(this).val());
+                if ($(this).is(':checked')) {
+                    catalogSelectedIds.add(id);
+                } else {
+                    catalogSelectedIds.delete(id);
+                }
+                updateCatalogBadge();
+                updateCatalogMasterCheckState();
+            });
+
+            $(document).on('change', '#catalogMasterCheck', function () {
+                const isChecked = $(this).is(':checked');
+                if (isChecked) {
+                    const searchValue = catalogDataTableInstance ? catalogDataTableInstance.search() : '';
+                    $.ajax({
+                        url: '{{ route('admin.products.catalog.ids') }}',
+                        type: 'GET',
+                        data: {
+                            search_value: searchValue,
+                        },
+                        success: function (res) {
+                            const ids = res.ids || [];
+                            ids.forEach(id => catalogSelectedIds.add(parseInt(id)));
+                            $('.catalog-row-check').prop('checked', true);
+                            updateCatalogBadge();
+                        }
+                    });
+                } else {
+                    catalogSelectedIds.clear();
+                    $('.catalog-row-check').prop('checked', false);
+                    updateCatalogBadge();
+                }
+            });
+
+            function resetCatalogOffcanvas() {
+                catalogSelectedIds.clear();
+                $('#catalogMasterCheck').prop('checked', false);
+                $('.catalog-row-check').prop('checked', false);
+                $('#priceOptBoth').prop('checked', true);
+                $('.catalog-price-pill').removeClass('active');
+                $('label[for="priceOptBoth"]').addClass('active');
+                updateCatalogBadge();
+
+                if ($.fn.DataTable.isDataTable('#catalogProductsTable')) {
+                    $('#catalogProductsTable').DataTable().destroy();
+                    catalogDataTableInstance = null;
+                    $('#catalogProductsTable tbody').empty();
+                }
+            }
+
+            $(document).on('change', 'input[name="catalog_price_option"]', function () {
+                $('.catalog-price-pill').removeClass('active');
+                $('label[for="' + $(this).attr('id') + '"]').addClass('active');
+            });
+
+            $('#productCatalogOffcanvas').on('show.bs.offcanvas', function () {
+                resetCatalogOffcanvas();
+            });
+
+            $('#productCatalogOffcanvas').on('hide.bs.offcanvas hidden.bs.offcanvas', function () {
+                resetCatalogOffcanvas();
+                $('#btnOpenProductCatalog').blur();
+                if (document.activeElement && document.activeElement.tagName !== 'BODY') {
+                    document.activeElement.blur();
+                }
+            });
+
+            document.getElementById('productCatalogOffcanvas')?.addEventListener('shown.bs.offcanvas', function () {
+                if ($.fn.DataTable.isDataTable('#catalogProductsTable')) {
+                    $('#catalogProductsTable').DataTable().destroy();
+                    catalogDataTableInstance = null;
+                    $('#catalogProductsTable tbody').empty();
+                }
+                initCatalogDataTable();
+            });
+
+            $(document).on('click', '#btnTriggerCatalogPdf', function () {
+                if (catalogSelectedIds.size === 0) {
+                    if (window.toastr) {
+                        toastr.warning('Please select at least one product to export catalog.');
+                    }
+                    return;
+                }
+
+                const priceDisplay = $('input[name="catalog_price_option"]:checked').val() || 'both';
+                const idsArray = Array.from(catalogSelectedIds);
+
+                const $btn = $(this);
+                const originalText = $btn.text();
+                $btn.prop('disabled', true).text('Generating PDF...');
+
+                if (window.showAjaxLoader) {
+                    $('.loader-status').text('Generating Catalog PDF');
+                    window.showAjaxLoader();
+                }
+
+                const formData = new FormData();
+                formData.append('_token', '{{ csrf_token() }}');
+                formData.append('price_display', priceDisplay);
+                idsArray.forEach(function (id) {
+                    formData.append('product_ids[]', id);
+                });
+
+                fetch('{{ route('admin.products.catalog.pdf') }}', {
+                    method: 'POST',
+                    body: formData
+                })
+                .then(function (response) {
+                    if (!response.ok) {
+                        throw new Error('Catalog export failed');
+                    }
+                    const disposition = response.headers.get('Content-Disposition');
+                    let filename = 'product-catalog.pdf';
+                    if (disposition && disposition.indexOf('filename=') !== -1) {
+                        const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+                        if (match != null && match[1]) {
+                            filename = match[1].replace(/['"]/g, '');
+                        }
+                    }
+                    return response.blob().then(function (blob) {
+                        return { blob: blob, filename: filename };
+                    });
+                })
+                .then(function (res) {
+                    const url = window.URL.createObjectURL(res.blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.URL.revokeObjectURL(url);
+
+                    if (window.toastr) {
+                        toastr.success('Product catalog exported successfully.');
+                    }
+
+                    const offcanvasEl = document.getElementById('productCatalogOffcanvas');
+                    if (offcanvasEl && typeof bootstrap !== 'undefined' && bootstrap.Offcanvas) {
+                        bootstrap.Offcanvas.getOrCreateInstance(offcanvasEl).hide();
+                    }
+
+                    resetCatalogOffcanvas();
+                })
+                .catch(function () {
+                    if (window.toastr) {
+                        toastr.error('Failed to export product catalog.');
+                    }
+                })
+                .finally(function () {
+                    $btn.prop('disabled', false).text(originalText);
+                    if (window.hideAjaxLoader) {
+                        window.hideAjaxLoader();
+                        $('.loader-status').text('Loading');
+                    }
+                });
             });
         });
     </script>

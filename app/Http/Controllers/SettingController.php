@@ -36,6 +36,7 @@ class SettingController extends Controller
             $googleDriveEmail = Setting::getValue('google_drive_connected_email', 'Connected Account');
         }
 
+
         $prefixOnlineOrder      = Setting::getValue('prefix_online_order', 'OR');
         $prefixOfflineSale      = Setting::getValue('prefix_offline_sale', 'SA');
         $prefixOfflineSaleGst   = Setting::getValue('prefix_offline_sale_gst', 'GS');

@@ -268,6 +268,21 @@ class ProductCollectionSubCategoryUpdateService
                             $product->sub_category_id = $subCategory->id;
                             $product->category_id = $subCategory->category_id;
 
+                            $hasText = fn ($val) => is_string($val) && trim(strip_tags($val)) !== '';
+                            $defaultDescription = '<p>Classic Silver Tone Adjustable Tennis Bracelet crafted with premium brass and sparkling American Diamonds. Lightweight, skin-friendly and perfect for everyday wear as well as weddings, parties and festive occasions. Elegant finish with an adjustable chain ensures a comfortable fit for every wrist.</p>';
+                            $defaultInfo = '<ul><li>Premium Quality Brass</li><li>Silver Tone Finish</li><li>Studded with American Diamonds</li><li>Adjustable Chain</li><li>Lightweight Design</li><li>Comfortable for Daily Wear</li><li>Tarnish Resistant Finish</li><li>Elegant Party Wear Bracelet</li></ul>';
+                            $defaultHighlights = '<p>✓ Premium Finish</p><p>✓ Adjustable Size</p><p>✓ Lightweight</p><p>✓ Skin Friendly</p><p>✓ Anti Tarnish</p><p>✓ Sparkling American Diamonds</p><p>✓ Luxury Look</p><p>✓ Perfect Gift</p>';
+
+                            if (!$hasText($product->description)) {
+                                $product->description = $hasText($subCategory->description) ? $subCategory->description : $defaultDescription;
+                            }
+                            if (!$hasText($product->additional_information)) {
+                                $product->additional_information = $hasText($subCategory->additional_information) ? $subCategory->additional_information : $defaultInfo;
+                            }
+                            if (!$hasText($product->product_highlights)) {
+                                $product->product_highlights = $hasText($subCategory->product_highlights) ? $subCategory->product_highlights : $defaultHighlights;
+                            }
+
                             $assignedSubCategoryName = $subCategory->name;
                             $assignedCategoryName = $category ? $category->name : '';
                         }

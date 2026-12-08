@@ -4,8 +4,6 @@ namespace App\Services;
 
 use App\Models\Inventory;
 use App\Models\Location;
-use App\Models\LocationBalance;
-use App\Models\LocationBalanceTransaction;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
@@ -29,66 +27,91 @@ class PurchaseStockService
     {
         $purchase->load(['items.allocations.location', 'items.product', 'items.variant.attributeValue']);
         $stockChanges = [];
+        $syncTargets = [];
 
         foreach ($purchase->items as $item) {
             $product = $item->product;
             $multiplier = self::multiplierFor($item);
 
-            foreach ($item->allocations as $allocation) {
-                $qtyToAdd = (int) round($allocation->quantity * $multiplier);
+            if ($item->allocations && $item->allocations->isNotEmpty()) {
+                foreach ($item->allocations as $allocation) {
+                    $qtyToAdd = (int) round($allocation->quantity * $multiplier);
 
-                $inventory = Inventory::firstOrCreate(
-                    [
-                        'product_id'  => $item->product_id,
-                        'location_id' => $allocation->location_id,
-                    ],
-                    [
-                        'quantity'   => 0,
-                        'created_by' => auth()->id(),
-                    ]
-                );
+                    $inventory = Inventory::firstOrCreate(
+                        [
+                            'product_id'  => $item->product_id,
+                            'location_id' => $allocation->location_id,
+                        ],
+                        [
+                            'quantity'   => 0,
+                            'created_by' => auth()->id(),
+                        ]
+                    );
 
-                $oldQty = (int) $inventory->quantity;
-                $inventory->increment('quantity', $qtyToAdd);
-                $newQty = $oldQty + $qtyToAdd;
+                    $oldQty = (int) $inventory->quantity;
+                    $inventory->increment('quantity', $qtyToAdd);
+                    $newQty = $oldQty + $qtyToAdd;
 
-                $locationName = $allocation->location?->name ?? ('Location #' . $allocation->location_id);
-                $barcode = $product?->barcode ?: '-';
-                $productName = $product?->name ?: ('Product #' . $item->product_id);
+                    $locationName = $allocation->location?->name ?? ('Location #' . $allocation->location_id);
+                    $barcode = $item->variant?->barcode ?: ($product?->barcode ?: '-');
+                    $productName = $product?->name ?: ('Product #' . $item->product_id);
 
-                if ($item->product_variant_id && $item->variant) {
-                    $vLabel = trim((string)($item->variant->name ?? $item->variant->attributeValue?->value ?? ''));
-                    if ($vLabel !== '') {
-                        $productName .= ' (' . $vLabel . ')';
+                    if ($item->product_variant_id && $item->variant) {
+                        $vLabel = trim((string)($item->variant->name ?? $item->variant->attributeValue?->value ?? ''));
+                        if ($vLabel !== '') {
+                            $productName .= ' (' . $vLabel . ')';
+                        }
                     }
-                }
 
-                $stockChanges[] = [
-                    'product_id'   => $item->product_id,
-                    'product_name' => $productName,
-                    'barcode'      => $barcode,
-                    'location'     => $locationName,
-                    'quantity'     => $qtyToAdd,
-                    'old_quantity' => $oldQty,
-                    'new_quantity' => $newQty,
+                    $stockChanges[] = [
+                        'product_id'         => $item->product_id,
+                        'product_variant_id' => $item->product_variant_id,
+                        'product_name'       => $productName,
+                        'barcode'            => $barcode,
+                        'location'           => $locationName,
+                        'quantity'           => $qtyToAdd,
+                        'old_quantity'       => $oldQty,
+                        'new_quantity'       => $newQty,
+                    ];
+
+                    $syncTargets[$allocation->location_id . '_' . $item->product_id . '_' . ($item->product_variant_id ?? 0)] = [
+                        'location_id'        => (int) $allocation->location_id,
+                        'product_id'         => (int) $item->product_id,
+                        'product_variant_id' => $item->product_variant_id ? (int) $item->product_variant_id : null,
+                    ];
+                }
+            } else {
+                $purchLoc = (int) ($purchase->location_id ?: 1);
+                $syncTargets[$purchLoc . '_' . $item->product_id . '_' . ($item->product_variant_id ?? 0)] = [
+                    'location_id'        => $purchLoc,
+                    'product_id'         => (int) $item->product_id,
+                    'product_variant_id' => $item->product_variant_id ? (int) $item->product_variant_id : null,
                 ];
             }
         }
 
+        foreach ($syncTargets as $st) {
+            PurchaseBatchService::syncProductBatchStocks($st['location_id'], $st['product_id'], $st['product_variant_id']);
+        }
+
         if (!empty($stockChanges)) {
             $oldStockSnapshot = array_map(fn($sc) => [
-                'product_name' => $sc['product_name'],
-                'barcode'      => $sc['barcode'],
-                'location'     => $sc['location'],
-                'stock'        => $sc['old_quantity'],
+                'product_id'         => $sc['product_id'] ?? null,
+                'product_variant_id' => $sc['product_variant_id'] ?? null,
+                'product_name'       => $sc['product_name'],
+                'barcode'            => $sc['barcode'],
+                'location'           => $sc['location'],
+                'stock'              => $sc['old_quantity'],
             ], $stockChanges);
 
             $newStockSnapshot = array_map(fn($sc) => [
-                'product_name' => $sc['product_name'],
-                'barcode'      => $sc['barcode'],
-                'location'     => $sc['location'],
-                'stock'        => $sc['new_quantity'],
-                'qty_added'    => '+' . $sc['quantity'],
+                'product_id'         => $sc['product_id'] ?? null,
+                'product_variant_id' => $sc['product_variant_id'] ?? null,
+                'product_name'       => $sc['product_name'],
+                'barcode'            => $sc['barcode'],
+                'location'           => $sc['location'],
+                'stock'              => $sc['new_quantity'],
+                'qty_added'          => '+' . $sc['quantity'],
             ], $stockChanges);
 
             ActivityLogger::log(
@@ -102,68 +125,89 @@ class PurchaseStockService
         }
     }
 
-    /**
-     * Reverse the inventory added by approve(), used when an approved
-     * purchase is edited back to a non-approved state or deleted.
-     */
     public static function reverse(Purchase $purchase, string $reason = 'edit'): void
     {
         $purchase->load(['items.allocations.location', 'items.product', 'items.variant.attributeValue']);
         $stockChanges = [];
+        $syncTargets = [];
 
         foreach ($purchase->items as $item) {
             $product = $item->product;
             $multiplier = self::multiplierFor($item);
 
-            foreach ($item->allocations as $allocation) {
-                $inventory = Inventory::where('product_id', $item->product_id)
-                    ->where('location_id', $allocation->location_id)
-                    ->first();
+            if ($item->allocations && $item->allocations->isNotEmpty()) {
+                foreach ($item->allocations as $allocation) {
+                    $inventory = Inventory::where('product_id', $item->product_id)
+                        ->where('location_id', $allocation->location_id)
+                        ->first();
 
-                if ($inventory) {
-                    $oldQty = (int) $inventory->quantity;
-                    $qtyToSubtract = (int) round($allocation->quantity * $multiplier);
-                    $newQty = max(0, $inventory->quantity - $qtyToSubtract);
-                    $inventory->update(['quantity' => $newQty]);
+                    if ($inventory) {
+                        $oldQty = (int) $inventory->quantity;
+                        $qtyToSubtract = (int) round($allocation->quantity * $multiplier);
+                        $newQty = max(0, $inventory->quantity - $qtyToSubtract);
+                        $inventory->update(['quantity' => $newQty]);
 
-                    $locationName = $allocation->location?->name ?? ('Location #' . $allocation->location_id);
-                    $barcode = $product?->barcode ?: '-';
-                    $productName = $product?->name ?: ('Product #' . $item->product_id);
+                        $locationName = $allocation->location?->name ?? ('Location #' . $allocation->location_id);
+                        $barcode = $item->variant?->barcode ?: ($product?->barcode ?: '-');
+                        $productName = $product?->name ?: ('Product #' . $item->product_id);
 
-                    if ($item->product_variant_id && $item->variant) {
-                        $vLabel = trim((string)($item->variant->name ?? $item->variant->attributeValue?->value ?? ''));
-                        if ($vLabel !== '') {
-                            $productName .= ' (' . $vLabel . ')';
+                        if ($item->product_variant_id && $item->variant) {
+                            $vLabel = trim((string)($item->variant->name ?? $item->variant->attributeValue?->value ?? ''));
+                            if ($vLabel !== '') {
+                                $productName .= ' (' . $vLabel . ')';
+                            }
                         }
-                    }
 
-                    $stockChanges[] = [
-                        'product_id'   => $item->product_id,
-                        'product_name' => $productName,
-                        'barcode'      => $barcode,
-                        'location'     => $locationName,
-                        'quantity'     => $qtyToSubtract,
-                        'old_quantity' => $oldQty,
-                        'new_quantity' => $newQty,
-                    ];
+                        $stockChanges[] = [
+                            'product_id'         => $item->product_id,
+                            'product_variant_id' => $item->product_variant_id,
+                            'product_name'       => $productName,
+                            'barcode'            => $barcode,
+                            'location'           => $locationName,
+                            'quantity'           => $qtyToSubtract,
+                            'old_quantity'       => $oldQty,
+                            'new_quantity'       => $newQty,
+                        ];
+
+                        $syncTargets[$allocation->location_id . '_' . $item->product_id . '_' . ($item->product_variant_id ?? 0)] = [
+                            'location_id'        => (int) $allocation->location_id,
+                            'product_id'         => (int) $item->product_id,
+                            'product_variant_id' => $item->product_variant_id ? (int) $item->product_variant_id : null,
+                        ];
+                    }
                 }
+            } else {
+                $purchLoc = (int) ($purchase->location_id ?: 1);
+                $syncTargets[$purchLoc . '_' . $item->product_id . '_' . ($item->product_variant_id ?? 0)] = [
+                    'location_id'        => $purchLoc,
+                    'product_id'         => (int) $item->product_id,
+                    'product_variant_id' => $item->product_variant_id ? (int) $item->product_variant_id : null,
+                ];
             }
+        }
+
+        foreach ($syncTargets as $st) {
+            PurchaseBatchService::syncProductBatchStocks($st['location_id'], $st['product_id'], $st['product_variant_id']);
         }
 
         if (!empty($stockChanges)) {
             $oldStockSnapshot = array_map(fn($sc) => [
-                'product_name' => $sc['product_name'],
-                'barcode'      => $sc['barcode'],
-                'location'     => $sc['location'],
-                'stock'        => $sc['old_quantity'],
+                'product_id'         => $sc['product_id'] ?? null,
+                'product_variant_id' => $sc['product_variant_id'] ?? null,
+                'product_name'       => $sc['product_name'],
+                'barcode'            => $sc['barcode'],
+                'location'           => $sc['location'],
+                'stock'              => $sc['old_quantity'],
             ], $stockChanges);
 
             $newStockSnapshot = array_map(fn($sc) => [
-                'product_name' => $sc['product_name'],
-                'barcode'      => $sc['barcode'],
-                'location'     => $sc['location'],
-                'stock'        => $sc['new_quantity'],
-                'qty_deducted' => '-' . $sc['quantity'],
+                'product_id'         => $sc['product_id'] ?? null,
+                'product_variant_id' => $sc['product_variant_id'] ?? null,
+                'product_name'       => $sc['product_name'],
+                'barcode'            => $sc['barcode'],
+                'location'           => $sc['location'],
+                'stock'              => $sc['new_quantity'],
+                'qty_deducted'       => '-' . $sc['quantity'],
             ], $stockChanges);
 
             ActivityLogger::log(
@@ -177,71 +221,354 @@ class PurchaseStockService
         }
     }
 
-    public static function getImpactData(Purchase $purchase): array
+    public static function getFifoAllocatedSalesForPurchase(Purchase $purchase, ?array $allocatedTransfers = null): array
     {
-        $purchase->load(['items.product', 'items.allocations.location', 'supplier']);
+        $purchase->loadMissing(['items.allocations']);
+        $batchKey = fn ($sig) => $sig['product_id'] . '_' . $sig['product_variant_id'] . '_' . number_format($sig['purchase_price'], 2, '.', '');
 
-        $purchaseItemIds = $purchase->items->pluck('id')->all();
-        $productIds = $purchase->items->pluck('product_id')->unique()->all();
-
-        $purchaseLocationId = $purchase->items->flatMap->allocations->pluck('location_id')->first()
-            ?? $purchase->location_id
-            ?? 1;
-
-        // Build signatures of items in this purchase to match by product, variant, and exact purchase_price
         $purchaseItemSignatures = $purchase->items->map(function ($pi) {
             return [
                 'id'                 => $pi->id,
                 'product_id'         => (int) $pi->product_id,
                 'product_variant_id' => (int) ($pi->product_variant_id ?? 0),
                 'purchase_price'     => (float) $pi->purchase_price,
+                'quantity'           => (int) $pi->quantity,
             ];
         });
 
-        // 1. Transfers: Find PurchaseBills where items match product, variant, and exact purchase_price of THIS purchase
-        $transfers = PurchaseBill::with(['fromLocation', 'toLocation', 'items.product', 'items.variant'])
-            ->where('from_location_id', $purchaseLocationId)
-            ->whereNull('deleted_at')
-            ->where('status', '!=', PurchaseBill::STATUS_REJECTED)
-            ->where('created_at', '>=', $purchase->created_at->subMinutes(5))
-            ->get();
+        $allocatedCapacities = [];
 
-        $toLocationIds = $transfers->pluck('to_location_id')->unique()->all();
-        $allRelevantLocationIds = array_unique(array_merge([$purchaseLocationId], $toLocationIds));
+        foreach ($purchaseItemSignatures as $sig) {
+            $key = $batchKey($sig);
+            $allocatedCapacities[$key] = ($allocatedCapacities[$key] ?? 0) + $sig['quantity'];
+        }
 
-        $transfersGrouped = [];
-        foreach ($transfers as $transfer) {
-            $matchingItems = [];
-            $totalQty = 0;
-            foreach ($transfer->items as $tbItem) {
-                // Must match product, variant AND exact purchase_price of THIS purchase!
-                $matchesThisPurchase = $purchaseItemSignatures->first(function ($sig) use ($tbItem) {
-                    return $sig['product_id'] === (int) $tbItem->product_id
-                        && $sig['product_variant_id'] === (int) ($tbItem->product_variant_id ?? 0)
-                        && abs($sig['purchase_price'] - (float) $tbItem->purchase_price) < 0.01;
-                });
+        $allocatedSales = self::allocateLinkedBatchSales(
+            $purchase,
+            $allocatedTransfers ?? self::getFifoAllocatedTransfersForPurchase($purchase),
+            $purchaseItemSignatures->keyBy('id')->map($batchKey)->all(),
+            $allocatedCapacities
+        );
 
-                if (!$matchesThisPurchase) continue;
-
-                $prod = $tbItem->product;
-                $vName = $tbItem->variant?->name ?? $tbItem->variant?->attributeValue?->value;
-                $prodName = $prod?->name ?? 'Product #' . $tbItem->product_id;
-                if ($vName) {
-                    $prodName .= ' (' . $vName . ')';
-                }
-                $qtyLabel = self::formatItemQtyLabel($prod, $tbItem->quantity, $tbItem->pair_type ?? null, $tbItem->custom_size_value ?? null);
-                $matchingItems[] = [
-                    'product_name' => $prodName,
-                    'price'        => (float) $tbItem->purchase_price,
-                    'barcode'      => $tbItem->variant?->barcode ?: ($prod?->barcode ?: ''),
-                    'quantity'     => (int) $tbItem->quantity,
-                    'qty_label'    => $qtyLabel,
-                ];
-                $totalQty += (int) $tbItem->quantity;
+        foreach ($purchaseItemSignatures->unique($batchKey) as $sig) {
+            $pId = $sig['product_id'];
+            $vId = $sig['product_variant_id'];
+            $price = $sig['purchase_price'];
+            $key = $pId . '_' . $vId . '_' . number_format((float)$price, 2, '.', '');
+            $remainingCap = $allocatedCapacities[$key] ?? 0;
+            if ($remainingCap <= 0) {
+                continue;
             }
 
-            if (!empty($matchingItems)) {
-                $transfersGrouped[] = [
+            $priorPurchasesQty = (int) \Illuminate\Support\Facades\DB::table('purchase_items')
+                ->join('purchases', 'purchases.id', '=', 'purchase_items.purchase_id')
+                ->where('purchase_items.product_id', $pId)
+                ->when($vId > 0, fn($q) => $q->where('purchase_items.product_variant_id', $vId), fn($q) => $q->whereNull('purchase_items.product_variant_id'))
+                ->whereBetween('purchase_items.purchase_price', [$price - 0.05, $price + 0.05])
+                ->whereNull('purchase_items.deleted_at')
+                ->whereNull('purchases.deleted_at')
+                ->where('purchases.status', Purchase::STATUS_APPROVE)
+                ->where(function ($q) use ($purchase) {
+                    if ($purchase->created_at) {
+                        $q->where('purchases.created_at', '<', $purchase->created_at)
+                          ->orWhere(function ($tie) use ($purchase) {
+                              $tie->where('purchases.created_at', '=', $purchase->created_at)
+                                  ->where('purchases.id', '<', $purchase->id);
+                          });
+                    } else {
+                        $q->where('purchases.id', '<', $purchase->id);
+                    }
+                })
+                ->sum('purchase_items.quantity');
+
+            $windowStart = $priorPurchasesQty;
+            $windowEnd = $priorPurchasesQty + $remainingCap;
+
+            $allCandidateSales = OrderItem::query()
+                ->with(['product', 'order'])
+                ->where('order_items.product_id', $pId)
+                ->when($vId > 0, fn($q) => $q->where('order_items.product_variant_id', $vId), fn($q) => $q->whereNull('order_items.product_variant_id'))
+                ->whereNull('order_items.purchase_item_id')
+                ->whereNull('order_items.deleted_at')
+                ->whereHas('order', fn($q) => $q->whereNull('deleted_at')->where('order_type', 'sale')->where('status', '!=', Order::STATUS_CANCELLED))
+                ->join('orders', 'orders.id', '=', 'order_items.order_id')
+                ->whereNull('orders.deleted_at')
+                ->orderBy('orders.created_at', 'asc')
+                ->orderBy('orders.id', 'asc')
+                ->orderBy('order_items.id', 'asc')
+                ->select('order_items.*')
+                ->get();
+
+            $accumulatedSales = 0;
+            foreach ($allCandidateSales as $saleItem) {
+                if (!self::isMatchingOrderItemSingle($saleItem, $sig)) {
+                    continue;
+                }
+
+                $sQty = (int) $saleItem->quantity;
+                $sStart = $accumulatedSales;
+                $sEnd = $accumulatedSales + $sQty;
+                $accumulatedSales = $sEnd;
+
+                $overlapStart = max($sStart, $windowStart);
+                $overlapEnd = min($sEnd, $windowEnd);
+                $overlapQty = max(0, $overlapEnd - $overlapStart);
+
+                if ($overlapQty > 0) {
+                    $existingQty = isset($allocatedSales[$saleItem->id]) ? $allocatedSales[$saleItem->id]['quantity'] : 0;
+                    $newQty = min((int)$saleItem->quantity, $existingQty + $overlapQty);
+
+                    $allocatedSales[$saleItem->id] = [
+                        'order_item' => $saleItem,
+                        'quantity'   => $newQty,
+                        'order_id'   => $saleItem->order_id,
+                        'key'        => $key,
+                    ];
+                }
+            }
+        }
+
+        return $allocatedSales;
+    }
+
+    private static function allocateLinkedBatchSales(Purchase $purchase, array $transfers, array $purchaseKeys, array &$capacities): array
+    {
+        $batchIds = array_unique(array_merge(array_keys($purchaseKeys), array_keys($transfers)));
+        if (!$batchIds) {
+            return [];
+        }
+
+        // Sale batch IDs can refer to either table, and their numeric IDs can overlap.
+        $purchaseBatches = $purchase->items->keyBy('id');
+        $stockByBatch = [];
+        foreach ($purchaseBatches as $id => $batch) {
+            $key = $purchaseKeys[$id];
+            $stockByBatch[$key] = ($stockByBatch[$key] ?? 0) + $batch->quantity * self::multiplierFor($batch);
+        }
+        $remainingStock = $stockByBatch;
+        $otherPurchases = PurchaseItem::withTrashed()->whereIn('id', array_diff($batchIds, array_keys($purchaseKeys)))
+            ->with(['invoice' => fn ($query) => $query->withTrashed(), 'allocations' => fn ($query) => $query->withTrashed()])
+            ->get()->keyBy('id');
+        $possibleTransfers = PurchaseBillItem::withTrashed()->whereIn('id', $batchIds)
+            ->with(['purchaseBill' => fn ($query) => $query->withTrashed()])->get()->keyBy('id');
+        $sales = OrderItem::with(['product', 'order'])->whereIn('order_items.purchase_item_id', $batchIds)
+            ->whereHas('order', fn ($query) => $query->where('order_type', 'sale')->where('status', '!=', Order::STATUS_CANCELLED))
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->orderBy('orders.created_at')->orderBy('orders.id')->orderBy('order_items.id')
+            ->select('order_items.*')->get();
+
+        $allocated = [];
+        $transferUnitsSold = [];
+        foreach ($sales as $sale) {
+            $id = (int) $sale->purchase_item_id;
+            $purchaseBatch = $purchaseBatches->get($id) ?? $otherPurchases->get($id);
+            $purchaseInvoice = isset($purchaseKeys[$id]) ? $purchase : $purchaseBatch?->invoice;
+            $purchaseLocations = $purchaseBatch?->allocations->pluck('location_id')->all() ?: [$purchaseInvoice?->location_id];
+            $transferBatch = $possibleTransfers->get($id);
+            $transferBill = $transferBatch?->purchaseBill;
+            $isPurchaseSale = self::matchesSaleBatch($sale, $purchaseBatch, $purchaseLocations, $purchaseInvoice?->created_at);
+            $isTransferSale = $transferBill?->status == PurchaseBill::STATUS_ACCEPTED
+                && self::matchesSaleBatch($sale, $transferBatch, [$transferBill->to_location_id], $transferBill->accepted_at ?? $transferBill->created_at);
+
+            if ($isPurchaseSale && $isTransferSale) {
+                continue;
+            }
+
+            $saleSize = self::saleStockMultiplier($sale);
+            if ($isTransferSale && isset($transfers[$id])) {
+                $link = $transfers[$id];
+                $transferSize = self::multiplierForProduct($sale->product, $transferBatch->pair_type, $transferBatch->custom_size_value);
+                $soldBefore = $transferUnitsSold[$id] ?? 0;
+                $soldAfter = $soldBefore + $sale->quantity * $saleSize;
+                $transferUnitsSold[$id] = $soldAfter;
+                $start = $link['offset'] * $transferSize;
+                $end = $start + $link['quantity'] * $transferSize;
+                $quantity = (int) floor(max(0, min($soldAfter, $end) - max($soldBefore, $start)) / $saleSize);
+                $key = $link['key'];
+            } elseif ($isPurchaseSale && isset($purchaseKeys[$id])) {
+                $quantity = (int) $sale->quantity;
+                $key = $purchaseKeys[$id];
+            } else {
+                continue;
+            }
+
+            $quantity = min($quantity, (int) floor(($remainingStock[$key] ?? 0) / $saleSize));
+            if ($quantity > 0) {
+                $remainingStock[$key] -= $quantity * $saleSize;
+                $allocated[$sale->id] = ['order_item' => $sale, 'quantity' => $quantity, 'order_id' => $sale->order_id, 'key' => $key];
+            }
+        }
+
+        foreach ($stockByBatch as $key => $stock) {
+            if ($stock > 0) {
+                $capacities[$key] = (int) floor($capacities[$key] * $remainingStock[$key] / $stock);
+            }
+        }
+
+        return $allocated;
+    }
+
+    private static function matchesSaleBatch(OrderItem $sale, PurchaseItem|PurchaseBillItem|null $batch, array $locations, ?Carbon $availableAt): bool
+    {
+        return $batch && (int) $sale->product_id === (int) $batch->product_id
+            && (int) $sale->product_variant_id === (int) $batch->product_variant_id
+            && in_array($sale->order->location_id, array_filter($locations))
+            && (!$availableAt || $sale->order->created_at >= $availableAt);
+    }
+
+    private static function saleStockMultiplier(OrderItem $sale): float
+    {
+        return (float) $sale->custom_size_value > 0 ? (float) $sale->custom_size_value
+            : ($sale->product?->pair_product && $sale->pair_type === 'pair' ? 2.0 : 1.0);
+    }
+
+    public static function getFifoAllocatedTransfersForPurchase(Purchase $purchase): array
+    {
+        $purchase->loadMissing(['items.allocations.location', 'items.product', 'items.variant']);
+
+        $sourceLocationIds = $purchase->items->flatMap->allocations->pluck('location_id')->filter()->unique()->all();
+        if (empty($sourceLocationIds)) {
+            $sourceLocationIds = [$purchase->location_id ?: 1];
+        }
+
+        $purchaseItemSignatures = $purchase->items->map(function ($pi) {
+            return [
+                'id'                 => $pi->id,
+                'product_id'         => (int) $pi->product_id,
+                'product_variant_id' => (int) ($pi->product_variant_id ?? 0),
+                'purchase_price'     => (float) $pi->purchase_price,
+                'quantity'           => (int) $pi->quantity,
+            ];
+        });
+
+        $allocatedTransfers = [];
+        $allocatedCapacities = [];
+        $batchKey = fn ($sig) => $sig['product_id'] . '_' . $sig['product_variant_id'] . '_' . number_format($sig['purchase_price'], 2, '.', '');
+
+        foreach ($purchaseItemSignatures as $sig) {
+            $key = $batchKey($sig);
+            $allocatedCapacities[$key] = ($allocatedCapacities[$key] ?? 0) + $sig['quantity'];
+        }
+
+        foreach ($purchaseItemSignatures->unique($batchKey) as $sig) {
+            $pId = $sig['product_id'];
+            $vId = $sig['product_variant_id'];
+            $price = $sig['purchase_price'];
+            $key = $pId . '_' . $vId . '_' . number_format((float)$price, 2, '.', '');
+            $remainingCap = $allocatedCapacities[$key] ?? 0;
+            if ($remainingCap <= 0) {
+                continue;
+            }
+
+            $priorPurchasedAtSource = (int) \Illuminate\Support\Facades\DB::table('purchase_items')
+                ->join('purchases', 'purchases.id', '=', 'purchase_items.purchase_id')
+                ->leftJoin('purchase_allocations', function ($join) {
+                    $join->on('purchase_items.id', '=', 'purchase_allocations.purchase_item_id')
+                        ->whereNull('purchase_allocations.deleted_at');
+                })
+                ->where('purchase_items.product_id', $pId)
+                ->when($vId > 0, fn($q) => $q->where('purchase_items.product_variant_id', $vId), fn($q) => $q->whereNull('purchase_items.product_variant_id'))
+                ->whereBetween('purchase_items.purchase_price', [$price - 0.05, $price + 0.05])
+                ->whereNull('purchase_items.deleted_at')
+                ->whereNull('purchases.deleted_at')
+                ->where('purchases.status', Purchase::STATUS_APPROVE)
+                ->where(function ($q) use ($purchase, $sourceLocationIds) {
+                    $q->where(function ($sub) use ($sourceLocationIds) {
+                        $sub->whereIn('purchase_allocations.location_id', $sourceLocationIds)
+                            ->orWhere(function ($fallback) use ($sourceLocationIds) {
+                                $fallback->whereNull('purchase_allocations.id')
+                                         ->whereIn('purchases.location_id', $sourceLocationIds);
+                            });
+                    });
+                })
+                ->where(function ($q) use ($purchase) {
+                    if ($purchase->created_at) {
+                        $q->where('purchases.created_at', '<', $purchase->created_at)
+                          ->orWhere(function ($tie) use ($purchase) {
+                              $tie->where('purchases.created_at', '=', $purchase->created_at)
+                                  ->where('purchases.id', '<', $purchase->id);
+                          });
+                    } else {
+                        $q->where('purchases.id', '<', $purchase->id);
+                    }
+                })
+                ->sum(\Illuminate\Support\Facades\DB::raw('COALESCE(purchase_allocations.quantity, purchase_items.quantity)'));
+
+            $windowStart = $priorPurchasedAtSource;
+            $windowEnd = $priorPurchasedAtSource + $remainingCap;
+
+            $candidateTransferItems = PurchaseBillItem::query()
+                ->with(['purchaseBill.fromLocation', 'purchaseBill.toLocation', 'product', 'variant'])
+                ->where('purchase_bill_items.product_id', $pId)
+                ->when($vId > 0, fn($q) => $q->where('purchase_bill_items.product_variant_id', $vId), fn($q) => $q->whereNull('purchase_bill_items.product_variant_id'))
+                ->whereBetween('purchase_bill_items.purchase_price', [$price - 0.05, $price + 0.05])
+                ->whereNull('purchase_bill_items.deleted_at')
+                ->whereHas('purchaseBill', function ($q) use ($sourceLocationIds) {
+                    $q->whereNull('deleted_at')
+                      ->where('status', PurchaseBill::STATUS_ACCEPTED)
+                      ->whereIn('from_location_id', $sourceLocationIds);
+                })
+                ->join('purchase_bills', 'purchase_bills.id', '=', 'purchase_bill_items.purchase_bill_id')
+                ->whereNull('purchase_bills.deleted_at')
+                ->orderBy('purchase_bills.created_at', 'asc')
+                ->orderBy('purchase_bills.id', 'asc')
+                ->orderBy('purchase_bill_items.id', 'asc')
+                ->select('purchase_bill_items.*')
+                ->get();
+
+            $accumulatedTransfers = 0;
+            foreach ($candidateTransferItems as $tbItem) {
+                $tQty = (int) $tbItem->quantity;
+                $tStart = $accumulatedTransfers;
+                $tEnd = $accumulatedTransfers + $tQty;
+                $accumulatedTransfers = $tEnd;
+
+                $overlapStart = max($tStart, $windowStart);
+                $overlapEnd = min($tEnd, $windowEnd);
+                $overlapQty = max(0, $overlapEnd - $overlapStart);
+
+                if ($overlapQty > 0) {
+                    $existing = isset($allocatedTransfers[$tbItem->id]) ? $allocatedTransfers[$tbItem->id]['quantity'] : 0;
+                    $allocatedTransfers[$tbItem->id] = [
+                        'transfer_item' => $tbItem,
+                        'transfer'      => $tbItem->purchaseBill,
+                        'quantity'      => min($tQty, $existing + $overlapQty),
+                        'offset'        => $overlapStart - $tStart,
+                        'key'           => $key,
+                    ];
+                }
+            }
+        }
+
+        return $allocatedTransfers;
+    }
+
+    public static function getImpactData(Purchase $purchase): array
+    {
+        $purchase->load(['items.product', 'items.allocations.location', 'supplier']);
+
+        $purchaseLocationId = $purchase->items->flatMap->allocations->pluck('location_id')->first()
+            ?? $purchase->location_id
+            ?? 1;
+
+        $allocatedTransfers = self::getFifoAllocatedTransfersForPurchase($purchase);
+        $transfersGrouped = [];
+        foreach ($allocatedTransfers as $tbItemId => $data) {
+            $transfer = $data['transfer'];
+            $tbItem = $data['transfer_item'];
+            $takeQty = $data['quantity'];
+            $tId = $transfer->id;
+
+            $prod = $tbItem->product;
+            $vName = $tbItem->variant?->name ?? $tbItem->variant?->attributeValue?->value;
+            $prodName = $prod?->name ?? 'Product #' . $tbItem->product_id;
+            if ($vName) {
+                $prodName .= ' (' . $vName . ')';
+            }
+            $qtyLabel = self::formatItemQtyLabel($prod, $takeQty, $tbItem->pair_type ?? null, $tbItem->custom_size_value ?? null);
+
+            if (!isset($transfersGrouped[$tId])) {
+                $transfersGrouped[$tId] = [
                     'id'            => $transfer->id,
                     'transfer_no'   => $transfer->transfer_no ?: ('PB-' . $transfer->id),
                     'from_location' => $transfer->fromLocation?->name ?? ('Branch #' . $transfer->from_location_id),
@@ -249,96 +576,70 @@ class PurchaseStockService
                     'to_location_id'=> $transfer->to_location_id,
                     'status'        => $transfer->status == PurchaseBill::STATUS_ACCEPTED ? 'Accepted' : 'Pending',
                     'created_at'    => $transfer->created_at->format('d M Y, h:i A'),
-                    'total_qty'     => $totalQty,
-                    'items'         => $matchingItems,
+                    'total_qty'     => 0,
+                    'items'         => [],
                 ];
             }
+
+            $transfersGrouped[$tId]['total_qty'] += $takeQty;
+            $transfersGrouped[$tId]['items'][] = [
+                'product_name' => $prodName,
+                'price'        => (float) $tbItem->purchase_price,
+                'barcode'      => $tbItem->variant?->barcode ?: ($prod?->barcode ?: ''),
+                'quantity'     => $takeQty,
+                'qty_label'    => $qtyLabel,
+            ];
         }
 
-        $orderIdsDirect = OrderItem::whereIn('purchase_item_id', $purchaseItemIds)
-            ->whereNull('deleted_at')
-            ->whereHas('order', fn($q) => $q->whereNull('deleted_at')->where('order_type', 'sale')->where('status', '!=', 3))
-            ->pluck('order_id')
-            ->unique()
-            ->all();
+        $allocatedSales = self::getFifoAllocatedSalesForPurchase($purchase, $allocatedTransfers);
+        $salesGrouped = [];
+        $paymentStatusLabels = [
+            Order::PAYMENT_STATUS_PAID    => 'Paid',
+            Order::PAYMENT_STATUS_PARTIAL => 'Partial',
+            Order::PAYMENT_STATUS_PENDING => 'Pending',
+        ];
 
-        $createdAtMin = $purchase->created_at ? $purchase->created_at->subMinutes(5) : null;
+        foreach ($allocatedSales as $oiId => $data) {
+            $oi = $data['order_item'];
+            $takeQty = $data['quantity'];
+            $order = $oi->order;
+            if (!$order) continue;
+            $oId = $order->id;
 
-        $matchingOrderItems = OrderItem::query()
-            ->with(['product', 'order'])
-            ->whereIn('product_id', $productIds)
-            ->whereNull('deleted_at')
-            ->whereHas('order', function ($q) use ($createdAtMin) {
-                $q->whereNull('deleted_at')->where('order_type', 'sale')->where('status', '!=', 3);
-                if ($createdAtMin) {
-                    $q->where('created_at', '>=', $createdAtMin);
-                }
-            })
-            ->get();
-
-        $orderIdsLocation = [];
-        foreach ($matchingOrderItems as $moi) {
-            foreach ($purchaseItemSignatures as $sig) {
-                if (self::isMatchingOrderItemSingle($moi, $sig)) {
-                    $orderIdsLocation[] = $moi->order_id;
-                    break;
-                }
+            $prod = $oi->product;
+            $vName = $oi->variant?->name ?? $oi->variant?->attributeValue?->value;
+            $prodName = $prod?->name ?? 'Product #' . $oi->product_id;
+            if ($vName) {
+                $prodName .= ' (' . $vName . ')';
             }
+            $qtyLabel = self::formatItemQtyLabel($prod, $takeQty, $oi->pair_type ?? null, $oi->custom_size_value ?? null);
+
+            if (!isset($salesGrouped[$oId])) {
+                $salesGrouped[$oId] = [
+                    'id'               => $order->id,
+                    'order_no'         => $order->order_no,
+                    'customer_name'    => $order->customer?->name ?? 'Walk-in',
+                    'location_name'    => $order->location?->name ?? '-',
+                    'location_id'      => $order->location_id,
+                    'items_count'      => 0,
+                    'matching_items'   => [],
+                    'final_amount'     => format_price($order->final_amount),
+                    'final_amount_raw' => (float) $order->final_amount,
+                    'payment_status'   => $paymentStatusLabels[$order->payment_status] ?? 'Pending',
+                    'created_at'       => $order->created_at->format('d M Y, h:i A'),
+                ];
+            }
+
+            $salesGrouped[$oId]['items_count'] += $takeQty;
+            $salesGrouped[$oId]['matching_items'][] = [
+                'product_name' => $prodName,
+                'barcode'      => $oi->variant?->barcode ?: ($prod?->barcode ?: ''),
+                'quantity'     => $takeQty,
+                'qty_label'    => $qtyLabel,
+            ];
         }
 
-        $allOrderIds = array_unique(array_merge($orderIdsDirect, $orderIdsLocation));
-
-        $orders = Order::with(['customer', 'location', 'items.product', 'items.variant'])
-            ->whereIn('id', $allOrderIds)
-            ->orderByDesc('id')
-            ->get();
-
-        $salesData = $orders->map(function ($order) use ($purchaseItemSignatures) {
-            $paymentStatusLabels = [
-                1 => 'Pending',
-                2 => 'Paid',
-                3 => 'Partially Paid',
-            ];
-
-            $matchingItems = [];
-            $totalSoldQtyFromThisPurchase = 0;
-
-            foreach ($order->items as $oi) {
-                foreach ($purchaseItemSignatures as $sig) {
-                    if (self::isMatchingOrderItemSingle($oi, $sig)) {
-                        $prod = $oi->product;
-                        $vName = $oi->variant?->name ?? $oi->variant?->attributeValue?->value;
-                        $prodName = $prod?->name ?? 'Product #' . $oi->product_id;
-                        if ($vName) {
-                            $prodName .= ' (' . $vName . ')';
-                        }
-                        $qtyLabel = self::formatItemQtyLabel($prod, $oi->quantity, $oi->pair_type ?? null, $oi->custom_size_value ?? null);
-                        $matchingItems[] = [
-                            'product_name' => $prodName,
-                            'barcode'      => $oi->variant?->barcode ?: ($prod?->barcode ?: ''),
-                            'quantity'     => (int) $oi->quantity,
-                            'qty_label'    => $qtyLabel,
-                        ];
-                        $totalSoldQtyFromThisPurchase += (int) $oi->quantity;
-                        break;
-                    }
-                }
-            }
-
-            return [
-                'id'               => $order->id,
-                'order_no'         => $order->order_no,
-                'customer_name'    => $order->customer?->name ?? 'Walk-in',
-                'location_name'    => $order->location?->name ?? '-',
-                'location_id'      => $order->location_id,
-                'items_count'      => $totalSoldQtyFromThisPurchase > 0 ? $totalSoldQtyFromThisPurchase : (int) $order->items->sum('quantity'),
-                'matching_items'   => $matchingItems,
-                'final_amount'     => format_price($order->final_amount),
-                'final_amount_raw' => (float) $order->final_amount,
-                'payment_status'   => $paymentStatusLabels[$order->payment_status] ?? 'Pending',
-                'created_at'       => $order->created_at->format('d M Y, h:i A'),
-            ];
-        })->values()->all();
+        $salesData = array_values($salesGrouped);
 
         return [
             'purchase' => [
@@ -361,8 +662,8 @@ class PurchaseStockService
      */
     public static function isMatchingOrderItemSingle($oi, array $sig): bool
     {
-        if (!empty($oi->purchase_item_id) && (int)$oi->purchase_item_id === (int)$sig['id']) {
-            return true;
+        if (!empty($oi->purchase_item_id)) {
+            return (int)$oi->purchase_item_id === (int)$sig['id'];
         }
 
         if ((int)$oi->product_id !== (int)$sig['product_id']) {
@@ -409,67 +710,60 @@ class PurchaseStockService
      */
     public static function getSoldQuantityForPurchase(Purchase $purchase): array
     {
-        $purchaseItemIds = $purchase->items->pluck('id')->all();
-        $productIds = $purchase->items->pluck('product_id')->unique()->all();
-
-        $purchaseItemSignatures = $purchase->items->map(function ($pi) {
-            return [
-                'id'                 => $pi->id,
-                'product_id'         => (int) $pi->product_id,
-                'product_variant_id' => (int) ($pi->product_variant_id ?? 0),
-                'purchase_price'     => (float) $pi->purchase_price,
-                'purchased_quantity' => (int) $pi->quantity,
-            ];
-        });
-
-        $createdAtMin = $purchase->created_at ? $purchase->created_at->subMinutes(5) : null;
-
-        $orderItemsDirect = OrderItem::query()
-            ->with(['product', 'order'])
-            ->whereIn('purchase_item_id', $purchaseItemIds)
-            ->whereNull('deleted_at')
-            ->whereHas('order', fn($q) => $q->whereNull('deleted_at')->where('order_type', 'sale')->where('status', '!=', 3))
-            ->get();
-
-        $orderItemsByProdQuery = OrderItem::query()
-            ->with(['product', 'order'])
-            ->whereIn('product_id', $productIds)
-            ->whereNull('deleted_at')
-            ->whereHas('order', function ($q) use ($createdAtMin) {
-                $q->whereNull('deleted_at')->where('order_type', 'sale')->where('status', '!=', 3);
-                if ($createdAtMin) {
-                    $q->where('created_at', '>=', $createdAtMin);
-                }
-            });
-
-        $orderItemsByProd = $orderItemsByProdQuery->get();
-        $allSoldItems = $orderItemsDirect->merge($orderItemsByProd)->unique('id');
-
+        $allocatedSales = self::getFifoAllocatedSalesForPurchase($purchase);
         $soldMap = [];
-        foreach ($allSoldItems as $oi) {
-            foreach ($purchaseItemSignatures as $sig) {
-                if (self::isMatchingOrderItemSingle($oi, $sig)) {
-                    $priceKey = number_format((float)$sig['purchase_price'], 2, '.', '');
-                    $key = $sig['product_id'] . '_' . $sig['product_variant_id'] . '_' . $priceKey;
-                    $shortKey = $sig['product_id'] . '_' . $sig['product_variant_id'];
-                    $locId = $oi->order?->location_id ?? 0;
-                    $locKey = $key . '_' . $locId;
 
-                    $maxQty = (int) $sig['purchased_quantity'];
+        foreach ($allocatedSales as $data) {
+            $oi = $data['order_item'];
+            $takeQty = $data['quantity'];
+            $key = $data['key'];
 
-                    $currentSold = $soldMap[$key] ?? 0;
-                    if ($currentSold < $maxQty) {
-                        $addQty = min((int)$oi->quantity, $maxQty - $currentSold);
-                        $soldMap[$key] = $currentSold + $addQty;
-                        $soldMap[$shortKey] = ($soldMap[$shortKey] ?? 0) + $addQty;
-                        $soldMap[$locKey] = ($soldMap[$locKey] ?? 0) + $addQty;
-                    }
-                    break;
-                }
-            }
+            $parts = explode('_', $key);
+            $shortKey = $parts[0] . '_' . ($parts[1] ?? 0);
+            $locId = $oi->order?->location_id ?? 0;
+            $locKey = $key . '_' . $locId;
+
+            $soldMap[$key] = ($soldMap[$key] ?? 0) + $takeQty;
+            $soldMap[$shortKey] = ($soldMap[$shortKey] ?? 0) + $takeQty;
+            $soldMap[$locKey] = ($soldMap[$locKey] ?? 0) + $takeQty;
         }
 
         return $soldMap;
+    }
+
+    public static function getConsumedStockForPurchase(Purchase $purchase): array
+    {
+        $purchase->loadMissing('items.allocations');
+        $sourceLocations = $purchase->items->flatMap->allocations->pluck('location_id');
+        if ($sourceLocations->isEmpty()) {
+            $sourceLocations->push($purchase->location_id ?: 1);
+        }
+
+        $sold = [];
+        $usedAtSource = [];
+        $allocatedTransfers = self::getFifoAllocatedTransfersForPurchase($purchase);
+        foreach (self::getFifoAllocatedSalesForPurchase($purchase, $allocatedTransfers) as $data) {
+            $item = $data['order_item'];
+            $key = $item->product_id . '_' . ($item->product_variant_id ?? 0);
+            $qty = (int) round($data['quantity'] * self::saleStockMultiplier($item));
+            $sold[$key] = ($sold[$key] ?? 0) + $qty;
+            if ($sourceLocations->contains($item->order?->location_id)) {
+                $usedAtSource[$key] = ($usedAtSource[$key] ?? 0) + $qty;
+            }
+        }
+
+        foreach ($allocatedTransfers as $data) {
+            $item = $data['transfer_item'];
+            $key = $item->product_id . '_' . ($item->product_variant_id ?? 0);
+            $qty = (int) round($data['quantity'] * self::multiplierForProduct($item->product, $item->pair_type, $item->custom_size_value));
+            $usedAtSource[$key] = ($usedAtSource[$key] ?? 0) + $qty;
+        }
+
+        foreach ($sold as $key => $qty) {
+            $usedAtSource[$key] = max($usedAtSource[$key] ?? 0, $qty);
+        }
+
+        return $usedAtSource;
     }
 
     /**
@@ -480,77 +774,47 @@ class PurchaseStockService
      */
     public static function adjustOrDeleteSalesForPurchase(Purchase $purchase): void
     {
-        $purchase->load(['items.product', 'items.allocations']);
-        $purchaseItemIds = $purchase->items->pluck('id')->all();
-        $productIds = $purchase->items->pluck('product_id')->unique()->all();
-
-        $purchaseItemSignatures = $purchase->items->map(function ($pi) {
-            return [
-                'id'                 => $pi->id,
-                'product_id'         => (int) $pi->product_id,
-                'product_variant_id' => (int) ($pi->product_variant_id ?? 0),
-                'purchase_price'     => (float) $pi->purchase_price,
-            ];
-        });
-
-        // 1. Direct match by purchase_item_id
-        $orderItemsDirect = OrderItem::whereIn('purchase_item_id', $purchaseItemIds)
-            ->whereNull('deleted_at')
-            ->whereHas('order', fn($q) => $q->whereNull('deleted_at')->where('order_type', 'sale'))
-            ->get();
-
-        // 2. Match by product_id and signature within recent timeframe
-        $createdAtMin = $purchase->created_at ? $purchase->created_at->subMinutes(5) : null;
-        $orderItemsByProd = OrderItem::with(['product', 'order'])
-            ->whereIn('product_id', $productIds)
-            ->whereNull('deleted_at')
-            ->whereHas('order', function ($q) use ($createdAtMin) {
-                $q->whereNull('deleted_at')->where('order_type', 'sale');
-                if ($createdAtMin) {
-                    $q->where('created_at', '>=', $createdAtMin);
-                }
-            })
-            ->get();
-
-        $allMatchingOrderItems = $orderItemsDirect->merge($orderItemsByProd)->unique('id');
-
-        $orderItemIdsToDelete = [];
-        $affectedOrderIds = [];
-
-        foreach ($allMatchingOrderItems as $oi) {
-            foreach ($purchaseItemSignatures as $sig) {
-                if (self::isMatchingOrderItemSingle($oi, $sig)) {
-                    $orderItemIdsToDelete[] = $oi->id;
-                    $affectedOrderIds[] = $oi->order_id;
-                    break;
-                }
-            }
+        $allocatedSales = self::getFifoAllocatedSalesForPurchase($purchase);
+        if (empty($allocatedSales)) {
+            return;
         }
 
-        $orderItemIdsToDelete = array_unique($orderItemIdsToDelete);
-        $affectedOrderIds = array_unique($affectedOrderIds);
+        $itemsToRemove = [];
+        $affectedOrderIds = [];
 
-        if (empty($affectedOrderIds)) {
+        foreach ($allocatedSales as $oiId => $data) {
+            $itemsToRemove[$oiId] = $data['quantity'];
+            $affectedOrderIds[] = $data['order_id'];
+        }
+
+        $affectedOrderIds = array_unique($affectedOrderIds);
+        if (empty($affectedOrderIds) || empty($itemsToRemove)) {
             return;
         }
 
         $orders = Order::with(['items', 'salePayments', 'customer'])->whereIn('id', $affectedOrderIds)->get();
 
         foreach ($orders as $order) {
-            $matchingItems = $order->items->whereIn('id', $orderItemIdsToDelete);
+            $orderItemIds = array_keys($itemsToRemove);
+            $matchingItems = $order->items->whereIn('id', $orderItemIds);
             if ($matchingItems->isEmpty()) {
                 continue;
             }
 
-            $totalItemsCount = $order->items->count();
-            $matchingItemsCount = $matchingItems->count();
+            $allOrderItemsFullyRemoved = true;
+            foreach ($order->items as $it) {
+                $rmQty = $itemsToRemove[$it->id] ?? 0;
+                if ($rmQty < (int)$it->quantity) {
+                    $allOrderItemsFullyRemoved = false;
+                    break;
+                }
+            }
 
-            // If ALL items in the order belong to this purchase, delete the entire order
-            if ($matchingItemsCount >= $totalItemsCount) {
+            if ($allOrderItemsFullyRemoved) {
                 foreach ($matchingItems as $itemToDelete) {
-                    $prod = $itemToDelete->product ?? Product::find($itemToDelete->product_id);
-                    $multiplier = self::multiplierForProduct($prod, $itemToDelete->pair_type ?? null, $itemToDelete->custom_size_value ?? null);
-                    $qtyToRestore = (int) round($itemToDelete->quantity * $multiplier);
+                    $rmQty = $itemsToRemove[$itemToDelete->id] ?? (int)$itemToDelete->quantity;
+                    $multiplier = self::saleStockMultiplier($itemToDelete);
+                    $qtyToRestore = (int) round($rmQty * $multiplier);
 
                     $inventory = Inventory::firstOrCreate(
                         [
@@ -569,7 +833,7 @@ class PurchaseStockService
                         (int)$itemToDelete->product_id,
                         !empty($itemToDelete->product_variant_id) ? (int)$itemToDelete->product_variant_id : null,
                         $itemToDelete->purchase_item_id,
-                        (float)($itemToDelete->purchase_price ?? 0),
+                        (float) $itemToDelete->purchase_price / max(1, $itemToDelete->quantity * $multiplier),
                         (float)$qtyToRestore
                     );
                 }
@@ -577,11 +841,10 @@ class PurchaseStockService
                 continue;
             }
 
-            // Otherwise, delete only the matching order items
             foreach ($matchingItems as $itemToDelete) {
-                $prod = $itemToDelete->product ?? Product::find($itemToDelete->product_id);
-                $multiplier = self::multiplierForProduct($prod, $itemToDelete->pair_type ?? null, $itemToDelete->custom_size_value ?? null);
-                $qtyToRestore = (int) round($itemToDelete->quantity * $multiplier);
+                $rmQty = $itemsToRemove[$itemToDelete->id] ?? (int)$itemToDelete->quantity;
+                $multiplier = self::saleStockMultiplier($itemToDelete);
+                $qtyToRestore = (int) round($rmQty * $multiplier);
 
                 $inventory = Inventory::firstOrCreate(
                     [
@@ -600,11 +863,24 @@ class PurchaseStockService
                     (int)$itemToDelete->product_id,
                     !empty($itemToDelete->product_variant_id) ? (int)$itemToDelete->product_variant_id : null,
                     $itemToDelete->purchase_item_id,
-                    (float)($itemToDelete->purchase_price ?? 0),
+                    (float) $itemToDelete->purchase_price / max(1, $itemToDelete->quantity * $multiplier),
                     (float)$qtyToRestore
                 );
 
-                $itemToDelete->delete();
+                if ($rmQty >= (int)$itemToDelete->quantity) {
+                    $itemToDelete->delete();
+                } else {
+                    $newQty = (int)$itemToDelete->quantity - $rmQty;
+                    $remainingFraction = $newQty / $itemToDelete->quantity;
+                    $itemToDelete->update([
+                        'quantity'        => $newQty,
+                        'purchase_price'  => round((float) $itemToDelete->purchase_price * $remainingFraction, 2),
+                        'discount_amount' => round((float) $itemToDelete->discount_amount * $remainingFraction, 2),
+                        'discount_value'  => $itemToDelete->discount_type === 'flat'
+                            ? round((float) $itemToDelete->discount_value * $remainingFraction, 2) : $itemToDelete->discount_value,
+                        'total'           => round((float) $itemToDelete->total * $remainingFraction, 2),
+                    ]);
+                }
             }
 
             // Reload remaining items
@@ -753,7 +1029,7 @@ class PurchaseStockService
      * Multi-branch stock reversal including destination branches where stock was transferred,
      * matching by product, variant AND exact purchase_price batch.
      */
-    public static function reversePurchaseWithTransfers(Purchase $purchase, bool $deleteSales = false, string $reason = 'deletion'): void
+    public static function reversePurchaseWithTransfers(Purchase $purchase, bool $deleteSales = false, string $reason = 'deletion', bool $purchaseOnly = false): void
     {
         $purchase->load(['items.allocations.location', 'items.product', 'items.variant.attributeValue']);
         $purchaseLocationId = $purchase->items->flatMap->allocations->pluck('location_id')->first()
@@ -762,39 +1038,29 @@ class PurchaseStockService
 
         $productIds = $purchase->items->pluck('product_id')->unique()->all();
 
-        $purchaseItemSignatures = $purchase->items->map(function ($pi) {
-            return [
-                'id'                 => $pi->id,
-                'product_id'         => (int) $pi->product_id,
-                'product_variant_id' => (int) ($pi->product_variant_id ?? 0),
-                'purchase_price'     => (float) $pi->purchase_price,
-            ];
-        });
+        $allocatedTransfers = self::getFifoAllocatedTransfersForPurchase($purchase);
 
-        $transfers = PurchaseBill::with(['items.product', 'items.variant'])
-            ->where('from_location_id', $purchaseLocationId)
-            ->where('created_at', '>=', $purchase->created_at->subMinutes(5))
-            ->whereNull('deleted_at')
-            ->get();
+        $transfersInByProductLoc = [];
+        $transfersOutByProductLoc = [];
+        $allTransferLocations = [];
 
-        $transferredStockByProductLoc = [];
-        foreach ($transfers as $transfer) {
-            if ($transfer->status == PurchaseBill::STATUS_REJECTED) continue;
-            foreach ($transfer->items as $tbItem) {
-                // Must match product, variant AND exact purchase_price of this purchase!
-                $matchesThisPurchase = $purchaseItemSignatures->first(function ($sig) use ($tbItem) {
-                    return $sig['product_id'] === (int) $tbItem->product_id
-                        && $sig['product_variant_id'] === (int) ($tbItem->product_variant_id ?? 0)
-                        && abs($sig['purchase_price'] - (float) $tbItem->purchase_price) < 0.01;
-                });
-                if (!$matchesThisPurchase) continue;
+        foreach ($allocatedTransfers as $data) {
+            $tbItem = $data['transfer_item'];
+            $transfer = $data['transfer'] ?? $tbItem->purchaseBill;
+            $takeQty = $data['quantity'];
+            $key = $data['key'];
 
-                $multiplier = self::multiplierForProduct($tbItem->product, $tbItem->pair_type, $tbItem->custom_size_value);
-                $qty = (int) round($tbItem->quantity * $multiplier);
-                $priceKey = number_format((float)$tbItem->purchase_price, 2, '.', '');
-                $key = $tbItem->product_id . '_' . ($tbItem->product_variant_id ?? 0) . '_' . $priceKey . '_' . $transfer->to_location_id;
-                $transferredStockByProductLoc[$key] = ($transferredStockByProductLoc[$key] ?? 0) + $qty;
-            }
+            $multiplier = self::multiplierForProduct($tbItem->product, $tbItem->pair_type, $tbItem->custom_size_value);
+            $qty = (int) round($takeQty * $multiplier);
+
+            $toKey = $key . '_' . $transfer->to_location_id;
+            $transfersInByProductLoc[$toKey] = ($transfersInByProductLoc[$toKey] ?? 0) + $qty;
+
+            $fromKey = $key . '_' . $transfer->from_location_id;
+            $transfersOutByProductLoc[$fromKey] = ($transfersOutByProductLoc[$fromKey] ?? 0) + $qty;
+
+            $allTransferLocations[] = (int) $transfer->to_location_id;
+            $allTransferLocations[] = (int) $transfer->from_location_id;
         }
 
         $affectedLocations = [$purchaseLocationId];
@@ -804,183 +1070,180 @@ class PurchaseStockService
             foreach ($purchase->items as $item) {
                 $product = $item->product;
                 $multiplier = self::multiplierFor($item);
-                $totalPurchasedQty = (int) round($item->quantity * $multiplier);
-                $priceKey = number_format((float)$item->purchase_price, 2, '.', '');
+                $quantitiesByLocation = $item->allocations->isEmpty()
+                    ? [$purchaseLocationId => $item->quantity]
+                    : $item->allocations->groupBy('location_id')->map(fn ($allocations) => $allocations->sum('quantity'));
 
-                $sourceInv = Inventory::where('product_id', $item->product_id)->where('location_id', $purchaseLocationId)->first();
-                if ($sourceInv) {
+                foreach ($quantitiesByLocation as $locationId => $qty) {
+                    $sourceInv = Inventory::where('product_id', $item->product_id)->where('location_id', $locationId)->lockForUpdate()->first();
+                    if (!$sourceInv) {
+                        continue;
+                    }
+
+                    $affectedLocations[] = (int) $locationId;
                     $oldSrcQty = (int) $sourceInv->quantity;
-                    $deductSrc = $totalPurchasedQty;
+                    $deductSrc = (int) round($qty * $multiplier);
                     $newSrcQty = $oldSrcQty - $deductSrc;
                     $sourceInv->update(['quantity' => $newSrcQty]);
 
-                    $srcLocObj = Location::find($purchaseLocationId);
+                    $srcLocObj = Location::find($locationId);
+                    $vLabel = ($item->product_variant_id && $item->variant) ? trim((string)($item->variant->name ?? $item->variant->attributeValue?->value ?? '')) : '';
+                    $pName = $product?->name ?? ('Product #' . $item->product_id);
+                    if ($vLabel !== '') {
+                        $pName .= ' (' . $vLabel . ')';
+                    }
+                    $vBarcode = $item->variant?->barcode ?: ($product?->barcode ?: '-');
                     $stockChanges[] = [
-                        'product_name' => $product?->name ?? ('Product #' . $item->product_id),
-                        'barcode'      => $product?->barcode ?: '-',
-                        'location'     => $srcLocObj?->name ?? ('Location #' . $purchaseLocationId),
-                        'old_quantity' => $oldSrcQty,
-                        'new_quantity' => $newSrcQty,
-                        'qty_deducted' => '-' . $deductSrc,
+                        'product_id'         => (int) $item->product_id,
+                        'product_variant_id' => $item->product_variant_id ? (int) $item->product_variant_id : null,
+                        'product_name'       => $pName,
+                        'barcode'            => $vBarcode,
+                        'location'           => $srcLocObj?->name ?? ('Location #' . $locationId),
+                        'old_quantity'       => $oldSrcQty,
+                        'new_quantity'       => $newSrcQty,
+                        'qty_deducted'       => '-' . $deductSrc,
                     ];
-                    PurchaseBatchService::deductBatchStock($purchaseLocationId, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null, (float)$item->purchase_price, (float)$deductSrc);
+                    PurchaseBatchService::deductBatchStock((int) $locationId, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null, (float)$item->purchase_price, (float)$deductSrc);
                 }
             }
         } else {
-            $soldMap = self::getSoldQuantityForPurchase($purchase);
-
-            // On purchase deletion, reverse stock from destination branches and remove/adjust transfers
-            foreach ($purchase->items as $item) {
-                $product = $item->product;
-                $multiplier = self::multiplierFor($item);
-                $totalPurchasedQty = (int) round($item->quantity * $multiplier);
-                $priceKey = number_format((float)$item->purchase_price, 2, '.', '');
-                $itemKey = $item->product_id . '_' . ($item->product_variant_id ?? 0) . '_' . $priceKey;
-
-                $soldItemQty = $soldMap[$itemKey] ?? 0;
-                $soldItemStockQty = (int) round($soldItemQty * $multiplier);
-
-                $transferredOutQty = 0;
-                foreach ($transferredStockByProductLoc as $k => $tQty) {
-                    $prefix = $item->product_id . '_' . ($item->product_variant_id ?? 0) . '_' . $priceKey . '_';
-                    if (str_starts_with($k, $prefix)) {
-                        $locId = (int) substr($k, strlen($prefix));
-                        $affectedLocations[] = $locId;
-
-                        $soldAtDestQty = $soldMap[$itemKey . '_' . $locId] ?? 0;
-                        $soldAtDestStockQty = (int) round($soldAtDestQty * $multiplier);
-                        $deductForSalesDest = $deleteSales ? 0 : $soldAtDestStockQty;
-                        $destDeductQty = max(0, $tQty - $deductForSalesDest);
-
-                        $destInv = Inventory::where('product_id', $item->product_id)->where('location_id', $locId)->first();
-                        if ($destInv) {
-                            $oldDestQty = (int) $destInv->quantity;
-                            $deductDest = min($oldDestQty, $destDeductQty);
-                            $destInv->update(['quantity' => max(0, $oldDestQty - $deductDest)]);
-
-                            $locObj = Location::find($locId);
-                            $stockChanges[] = [
-                                'product_name' => $product?->name ?? ('Product #' . $item->product_id),
-                                'barcode'      => $product?->barcode ?: '-',
-                                'location'     => $locObj?->name ?? ('Location #' . $locId),
-                                'old_quantity' => $oldDestQty,
-                                'new_quantity' => max(0, $oldDestQty - $deductDest),
-                                'qty_deducted' => '-' . $deductDest,
-                            ];
-                        }
-                        PurchaseBatchService::deductBatchStock($locId, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null, (float)$item->purchase_price, (float)$destDeductQty);
-                        $transferredOutQty += $tQty;
-                    }
+            $soldStockByBatchAndLocation = [];
+            if (!$deleteSales) {
+                foreach (self::getFifoAllocatedSalesForPurchase($purchase, $allocatedTransfers) as $sale) {
+                    $orderItem = $sale['order_item'];
+                    $key = $sale['key'] . '_' . $orderItem->order->location_id;
+                    $sold = (int) round($sale['quantity'] * self::saleStockMultiplier($orderItem));
+                    $soldStockByBatchAndLocation[$key] = ($soldStockByBatchAndLocation[$key] ?? 0) + $sold;
                 }
-
-                $soldAtSourceQty = $soldMap[$itemKey . '_' . $purchaseLocationId] ?? 0;
-                $soldAtSourceStockQty = (int) round($soldAtSourceQty * $multiplier);
-                $deductForSales = $deleteSales ? 0 : $soldAtSourceStockQty;
-                $sourceDeductQty = max(0, $totalPurchasedQty - $transferredOutQty - $deductForSales);
-                $sourceInv = Inventory::where('product_id', $item->product_id)->where('location_id', $purchaseLocationId)->first();
-                if ($sourceInv) {
-                    $oldSrcQty = (int) $sourceInv->quantity;
-                    $deductSrc = min($oldSrcQty, $sourceDeductQty);
-                    $sourceInv->update(['quantity' => max(0, $oldSrcQty - $deductSrc)]);
-
-                    $srcLocObj = Location::find($purchaseLocationId);
-                    $stockChanges[] = [
-                        'product_name' => $product?->name ?? ('Product #' . $item->product_id),
-                        'barcode'      => $product?->barcode ?: '-',
-                        'location'     => $srcLocObj?->name ?? ('Location #' . $purchaseLocationId),
-                        'old_quantity' => $oldSrcQty,
-                        'new_quantity' => max(0, $oldSrcQty - $deductSrc),
-                        'qty_deducted' => '-' . $deductSrc,
-                    ];
-                }
-                PurchaseBatchService::deductBatchStock($purchaseLocationId, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null, (float)$item->purchase_price, (float)$sourceDeductQty);
             }
 
-            foreach ($transfers as $transfer) {
+            // Several lines can contribute to the same batch. Subtract its movements once.
+            $batches = [];
+            foreach ($purchase->items as $item) {
+                $priceKey = number_format((float)$item->purchase_price, 2, '.', '');
+                $itemKey = $item->product_id . '_' . ($item->product_variant_id ?? 0) . '_' . $priceKey;
+                $batches[$itemKey]['item'] = $item;
+                $quantities = $item->allocations->isEmpty() ? [$purchaseLocationId => $item->quantity]
+                    : $item->allocations->groupBy('location_id')->map(fn ($rows) => $rows->sum('quantity'));
+                foreach ($quantities as $locId => $quantity) {
+                    $pcs = (int) round($quantity * self::multiplierFor($item));
+                    $batches[$itemKey]['stock'][$locId] = ($batches[$itemKey]['stock'][$locId] ?? 0) + $pcs;
+                }
+            }
+
+            foreach ($batches as $itemKey => $batch) {
+                $item = $batch['item'];
+                $product = $item->product;
+                $locationsToCheck = array_keys($batch['stock']);
+                if (!$purchaseOnly) {
+                    $locationsToCheck = array_unique(array_merge($locationsToCheck, $allTransferLocations));
+                }
+
+                foreach ($locationsToCheck as $locId) {
+                    $affectedLocations[] = $locId;
+                    $key = $itemKey . '_' . $locId;
+                    $tIn = $purchaseOnly ? 0 : ($transfersInByProductLoc[$key] ?? 0);
+                    $tOut = $transfersOutByProductLoc[$key] ?? 0;
+                    $sold = $soldStockByBatchAndLocation[$key] ?? 0;
+                    $locDeductQty = max(0, ($batch['stock'][$locId] ?? 0) + $tIn - $tOut - $sold);
+                    if ($locDeductQty === 0) {
+                        continue;
+                    }
+
+                    $inv = Inventory::where('product_id', $item->product_id)->where('location_id', $locId)->lockForUpdate()->first();
+                    if ($inv) {
+                        $oldQty = (int) $inv->quantity;
+                        $deduct = min($oldQty, $locDeductQty);
+                        $newQty = max(0, $oldQty - $deduct);
+                        $inv->update(['quantity' => $newQty]);
+
+                        if ($deduct > 0) {
+                            $locObj = Location::find($locId);
+                            $vLabel = ($item->product_variant_id && $item->variant) ? trim((string)($item->variant->name ?? $item->variant->attributeValue?->value ?? '')) : '';
+                            $pName = $product?->name ?? ('Product #' . $item->product_id);
+                            if ($vLabel !== '') {
+                                $pName .= ' (' . $vLabel . ')';
+                            }
+                            $vBarcode = $item->variant?->barcode ?: ($product?->barcode ?: '-');
+                            $stockChanges[] = [
+                                'product_id'         => (int) $item->product_id,
+                                'product_variant_id' => $item->product_variant_id ? (int) $item->product_variant_id : null,
+                                'product_name'       => $pName,
+                                'barcode'            => $vBarcode,
+                                'location'           => $locObj?->name ?? ('Location #' . $locId),
+                                'old_quantity'       => $oldQty,
+                                'new_quantity'       => $newQty,
+                                'qty_deducted'       => '-' . $deduct,
+                            ];
+                        }
+                    }
+                    PurchaseBatchService::deductBatchStock($locId, (int)$item->product_id, !empty($item->product_variant_id) ? (int)$item->product_variant_id : null, (float)$item->purchase_price, (float)$locDeductQty);
+                }
+            }
+
+            $billItemsChangedTransferIds = [];
+            foreach ($purchaseOnly ? [] : $allocatedTransfers as $data) {
+                $tbItem = $data['transfer_item'];
+                $transfer = $data['transfer'] ?? $tbItem->purchaseBill;
+                $deductBillItemQty = $data['quantity'];
+
+                $newBillItemQty = max(0, (int)$tbItem->quantity - $deductBillItemQty);
+                if ($newBillItemQty <= 0) {
+                    $tbItem->delete();
+                } else {
+                    $tbItem->update(['quantity' => $newBillItemQty]);
+                }
+                $billItemsChangedTransferIds[] = $transfer->id;
+            }
+
+            $affectedTransfers = PurchaseBill::with('items')->whereIn('id', array_unique($billItemsChangedTransferIds))->get();
+            foreach ($affectedTransfers as $transfer) {
                 if ($transfer->status == PurchaseBill::STATUS_REJECTED) continue;
 
-                $billItemsChanged = false;
-                foreach ($transfer->items as $tbItem) {
-                    $matchingPurchaseItem = $purchase->items->first(function ($pi) use ($tbItem) {
-                        return (int)$pi->product_id === (int)$tbItem->product_id
-                            && (int)($pi->product_variant_id ?? 0) === (int)($tbItem->product_variant_id ?? 0)
-                            && abs((float)$pi->purchase_price - (float)$tbItem->purchase_price) < 0.01;
-                    });
-
-                    if (!$matchingPurchaseItem) continue;
-
-                    $deductBillItemQty = (int) min((int)$tbItem->quantity, (int)$matchingPurchaseItem->quantity);
-                    $newBillItemQty = max(0, (int)$tbItem->quantity - $deductBillItemQty);
-
-                    if ($newBillItemQty <= 0) {
-                        $tbItem->delete();
-                    } else {
-                        $tbItem->update(['quantity' => $newBillItemQty]);
-                    }
-                    $billItemsChanged = true;
+                $remainingItemsCount = $transfer->items()->count();
+                if ($remainingItemsCount === 0) {
+                    PurchaseBillLedgerService::reverse($transfer);
+                    InterBranchStockAdjustmentService::handleBillDeletion($transfer);
+                    continue;
                 }
 
-                if ($billItemsChanged) {
-                    $transfer->load('items');
-                    $remainingItemsCount = $transfer->items()->count();
-                    $oldPaidAmount = (float) ($transfer->paid_amount ?? 0);
-
-                    if ($remainingItemsCount === 0) {
-                        if ($oldPaidAmount > 0) {
-                            self::adjustPurchaseBillLocationBalance($transfer, $oldPaidAmount);
-                        }
-                        $transfer->payments()->delete();
-                        $transfer->delete();
-                    } else {
-                        $newTotalAmount = self::calculatePurchaseBillTotal($transfer);
-                        $newPaidAmount = min($oldPaidAmount, $newTotalAmount);
-                        $excessPaid = max(0.0, round($oldPaidAmount - $newPaidAmount, 2));
-
-                        if ($excessPaid > 0) {
-                            self::adjustPurchaseBillLocationBalance($transfer, $excessPaid);
-                            $payments = $transfer->payments()->latest()->get();
-                            $diffToReduce = $excessPaid;
-                            foreach ($payments as $p) {
-                                if ($diffToReduce <= 0) break;
-                                if ((float)$p->amount <= $diffToReduce) {
-                                    $diffToReduce -= (float)$p->amount;
-                                    $p->delete();
-                                } else {
-                                    $p->update(['amount' => (float)$p->amount - $diffToReduce]);
-                                    $diffToReduce = 0;
-                                }
-                            }
-                        }
-
-                        $newPaymentStatus = ($newPaidAmount >= $newTotalAmount && $newTotalAmount > 0)
-                            ? PurchaseBill::PAYMENT_STATUS_PAID
-                            : ($newPaidAmount > 0 ? PurchaseBill::PAYMENT_STATUS_PARTIAL : PurchaseBill::PAYMENT_STATUS_PENDING);
-
-                        $transfer->update([
-                            'paid_amount'    => $newPaidAmount,
-                            'payment_status' => $newPaymentStatus,
-                        ]);
-                    }
-                }
+                self::reconcileReducedPurchaseBill($transfer);
             }
         }
 
-        if ($reason !== 'edit') {
-            $affectedLocations = array_unique($affectedLocations);
-            foreach ($affectedLocations as $locId) {
-                foreach ($productIds as $prodId) {
-                    PurchaseBatchService::syncProductBatchStocks($locId, $prodId);
-                }
+        $affectedLocations = array_unique($affectedLocations);
+        foreach ($affectedLocations as $locId) {
+            foreach ($productIds as $prodId) {
+                PurchaseBatchService::syncProductBatchStocks($locId, $prodId);
             }
         }
 
         if (!empty($stockChanges)) {
+            $oldStockSnapshot = array_map(fn($sc) => [
+                'product_id'         => $sc['product_id'] ?? null,
+                'product_variant_id' => $sc['product_variant_id'] ?? null,
+                'product_name'       => $sc['product_name'],
+                'barcode'            => $sc['barcode'],
+                'location'           => $sc['location'],
+                'stock'              => $sc['old_quantity'],
+            ], $stockChanges);
+
+            $newStockSnapshot = array_map(fn($sc) => [
+                'product_id'         => $sc['product_id'] ?? null,
+                'product_variant_id' => $sc['product_variant_id'] ?? null,
+                'product_name'       => $sc['product_name'],
+                'barcode'            => $sc['barcode'],
+                'location'           => $sc['location'],
+                'stock'              => $sc['new_quantity'],
+                'qty_deducted'       => $sc['qty_deducted'],
+            ], $stockChanges);
+
             ActivityLogger::log(
                 'Inventory',
                 'update',
                 $purchase,
-                ['stock_items' => array_map(fn($sc) => ['product' => $sc['product_name'], 'location' => $sc['location'], 'stock' => $sc['old_quantity']], $stockChanges)],
-                ['stock_items' => array_map(fn($sc) => ['product' => $sc['product_name'], 'location' => $sc['location'], 'stock' => $sc['new_quantity'], 'deducted' => $sc['qty_deducted']], $stockChanges)],
+                ['stock_items' => $oldStockSnapshot],
+                ['stock_items' => $newStockSnapshot],
                 'Stock reversed across branches for purchase #' . $purchase->invoice_no . ' (' . $reason . ')'
             );
         }
@@ -991,6 +1254,10 @@ class PurchaseStockService
         $transfer->load(['items.product', 'items.variant']);
         $totalAmount = 0.0;
         foreach ($transfer->items as $item) {
+            if ($item->deleted_at !== null) {
+                continue;
+            }
+            unset($unitPrice);
             $product = $item->product;
             $basePrice = (float) (($item->purchase_price > 0) ? $item->purchase_price : ($item->variant->purchase_price ?? $product?->purchase_price ?? 0));
 
@@ -1025,55 +1292,43 @@ class PurchaseStockService
         return round($totalAmount, 2);
     }
 
-    public static function adjustPurchaseBillLocationBalance(PurchaseBill $purchaseBill, float $amountToReverse): void
+    private static function reconcileReducedPurchaseBill(PurchaseBill $bill): void
     {
-        if ($amountToReverse <= 0) {
+        $total = self::calculatePurchaseBillTotal($bill);
+        $payments = $bill->payments()->whereNull('stock_return_bill_id')->latest()->orderByDesc('id')->get();
+        $hasOffsets = $bill->payments()->whereNotNull('stock_return_bill_id')->exists() || $bill->returnAdjustments()->exists();
+        $legacyPaid = $payments->isEmpty() && !$hasOffsets ? (float) $bill->paid_amount : 0.0;
+        $manualPaid = $legacyPaid + (float) $payments->sum('amount');
+        $excess = round($manualPaid - $total, 2);
+
+        if ($excess > 0) {
+            PurchaseBillLedgerService::reverse($bill, $excess);
+            foreach ($payments as $payment) {
+                if ($excess <= 0) {
+                    break;
+                }
+                $amount = (float) $payment->amount;
+                if ($amount <= $excess) {
+                    $payment->delete();
+                    $excess = round($excess - $amount, 2);
+                } else {
+                    $payment->update(['amount' => round($amount - $excess, 2)]);
+                    break;
+                }
+            }
+        }
+
+        if ($legacyPaid > 0) {
+            $paid = min($legacyPaid, $total);
+            $bill->update([
+                'paid_amount' => $paid,
+                'payment_status' => $paid >= $total && $total > 0 ? PurchaseBill::PAYMENT_STATUS_PAID
+                    : ($paid > 0 ? PurchaseBill::PAYMENT_STATUS_PARTIAL : PurchaseBill::PAYMENT_STATUS_PENDING),
+            ]);
             return;
         }
 
-        $balanceType = strtolower($purchaseBill->payment_method ?? 'cash') === 'online'
-            ? LocationBalanceTransaction::BALANCE_TYPE_BANK
-            : LocationBalanceTransaction::BALANCE_TYPE_CASH;
-
-        $balanceCol = $balanceType === LocationBalanceTransaction::BALANCE_TYPE_BANK
-            ? 'bank_balance'
-            : 'cash_balance';
-
-        $outNote = 'Purchase Bill Out #' . $purchaseBill->transfer_no;
-        $inNote  = 'Purchase Bill In #' . $purchaseBill->transfer_no;
-
-        $fromBalance = LocationBalance::where('location_id', $purchaseBill->from_location_id)->lockForUpdate()->first();
-        if ($fromBalance) {
-            $fromBalance->update([$balanceCol => (float) $fromBalance->{$balanceCol} - $amountToReverse]);
-        }
-
-        $toBalance = LocationBalance::where('location_id', $purchaseBill->to_location_id)->lockForUpdate()->first();
-        if ($toBalance) {
-            $toBalance->update([$balanceCol => (float) $toBalance->{$balanceCol} + $amountToReverse]);
-        }
-
-        $existingOut = LocationBalanceTransaction::where('notes', 'LIKE', '%' . $purchaseBill->transfer_no)->where('location_id', $purchaseBill->from_location_id)->first();
-        if ($existingOut) {
-            $newAmount = max(0.0, (float)$existingOut->amount - $amountToReverse);
-            if ($newAmount <= 0) {
-                $existingOut->delete();
-            } else {
-                $existingOut->update(['amount' => $newAmount, 'balance_after' => $fromBalance ? (float)$fromBalance->{$balanceCol} : 0]);
-            }
-        }
-
-        $existingIn = LocationBalanceTransaction::where('notes', 'LIKE', '%' . $purchaseBill->transfer_no)->where('location_id', $purchaseBill->to_location_id)->first();
-        if ($existingIn) {
-            $newAmount = max(0.0, (float)$existingIn->amount - $amountToReverse);
-            if ($newAmount <= 0) {
-                $existingIn->delete();
-            } else {
-                $existingIn->update(['amount' => $newAmount, 'balance_after' => $toBalance ? (float)$toBalance->{$balanceCol} : 0]);
-            }
-        }
-
-        LocationBalanceTransaction::syncLocationBalance($purchaseBill->from_location_id, $balanceType);
-        LocationBalanceTransaction::syncLocationBalance($purchaseBill->to_location_id, $balanceType);
+        InterBranchStockAdjustmentService::reconcileBill($bill);
     }
 
     /**

@@ -632,20 +632,20 @@
                 }
 
                 let rows = historyData.payments.map(function (p) {
-                    return `<tr><td class="text-nowrap">${p.date}</td><td class="text-end">${p.amount}</td></tr>`;
+                    return `<tr><td class="text-nowrap" data-order="${p.date_raw || p.date}">${p.date}</td><td class="text-end fw-semibold text-nowrap">${p.amount}</td></tr>`;
                 }).join('');
 
                 return `
-                    <div class="mb-3 text-start" style="font-size: 0.8rem;">
-                        <div class="d-flex justify-content-between text-muted mb-2">
-                            <span>Total: <strong>${historyData.total_amount}</strong></span>
+                    <div class="mb-3 text-start" style="font-size: 0.85rem;">
+                        <div class="d-flex justify-content-between text-muted mb-2 p-2 bg-light rounded">
+                            <span>Total: <strong class="text-dark">${historyData.total_amount}</strong></span>
                             <span>Paid: <strong class="text-success">${historyData.paid_amount}</strong></span>
                             <span>Balance: <strong class="text-danger">${historyData.balance_due}</strong></span>
                         </div>
-                        <label class="form-label fw-semibold mb-1" style="font-size: 0.8rem;">Payment History</label>
-                        <div class="table-responsive border rounded" style="max-height:150px; overflow-y:auto;">
-                            <table class="table table-sm mb-0" style="font-size: 0.75rem;">
-                                <thead class="table-light"><tr><th>Date</th><th class="text-end">Amount</th></tr></thead>
+                        <label class="form-label fw-semibold mb-1" style="font-size: 0.85rem;">Payment History</label>
+                        <div class="table-responsive border rounded p-2">
+                            <table class="table table-sm table-hover mb-0 align-middle w-100" id="swalPbPaymentHistoryTable" style="font-size: 0.8rem;">
+                                <thead class="table-light"><tr><th class="text-nowrap" style="width: 60%;">Date & Time</th><th class="text-end text-nowrap" style="width: 40%;">Amount</th></tr></thead>
                                 <tbody>${rows}</tbody>
                             </table>
                         </div>
@@ -675,6 +675,7 @@
             function openPurchaseBillPaymentStatusModal(url, currentPaymentStatus, historyData) {
                 Swal.fire({
                     title: 'Update Payment Status',
+                    width: '680px',
                     html: `
                         ${buildPurchaseBillPaymentHistoryHtml(historyData)}
                         <div class="mb-3 text-start">
@@ -706,6 +707,22 @@
                         };
                         toggleAmount();
                         statusSelect.addEventListener('change', toggleAmount);
+
+                        if ($('#swalPbPaymentHistoryTable').length && historyData && historyData.payments && historyData.payments.length > 0) {
+                            $('#swalPbPaymentHistoryTable').DataTable({
+                                paging: true,
+                                searching: true,
+                                ordering: true,
+                                info: true,
+                                pageLength: 5,
+                                lengthMenu: [5, 10, 25],
+                                order: [[0, 'desc']],
+                                language: {
+                                    search: '',
+                                    searchPlaceholder: 'Search...'
+                                }
+                            });
+                        }
                     },
                     showLoaderOnConfirm: true,
                     preConfirm: () => {

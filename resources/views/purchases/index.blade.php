@@ -418,6 +418,23 @@
     @endcan
 
     <div class="card">
+        @can('return purchases')
+            <div class="border-bottom card-tabs-header">
+                <ul class="nav nav-tabs card-header-tabs" id="purchaseTabs" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button type="button" class="nav-link active" data-bs-toggle="tab" data-tab="active" role="tab">
+                            <i class="ti ti-file-text me-1"></i> Purchases
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" class="nav-link" data-bs-toggle="tab" data-tab="returned" role="tab">
+                            <i class="ti ti-rotate me-1"></i> Returned Purchases
+                            <span class="badge rounded-pill bg-label-primary ms-1" id="returnedPurchasesCount">{{ $returnedPurchasesCount ?? 0 }}</span>
+                        </button>
+                    </li>
+                </ul>
+            </div>
+        @endcan
         <div class="card-datatable table-responsive">
             <table class="table border-top" id="purchasesTable">
                 <thead>
@@ -439,6 +456,7 @@
     </div>
 
     @include('purchases.partials.delete-modal')
+    @include('purchases.partials.return-modal')
 @endsection
 
 @section('page-js')
@@ -754,6 +772,13 @@
                 e.stopPropagation();
             });
 
+            let currentTab = 'active';
+
+            $(document).on('shown.bs.tab', '#purchaseTabs button[data-bs-toggle="tab"]', function (e) {
+                currentTab = $(this).data('tab') || 'active';
+                table.ajax.reload();
+            });
+
             const table = $('#purchasesTable').DataTable({
                 processing : true,
                 serverSide : true,
@@ -761,9 +786,15 @@
                 order      : [[9, 'desc']],
                 ajax       : {
                     url: '{{ route('admin.purchases.data') }}',
-                    dataSrc: 'data',
+                    dataSrc: function (json) {
+                        if (json.returned_count !== undefined) {
+                            $('#returnedPurchasesCount').text(json.returned_count);
+                        }
+                        return json.data;
+                    },
                     cache: false,
                     data: function(d) {
+                        d.tab = currentTab;
                         d.supplier_id = $('#filter-supplier').val();
                         d.status = $('#filter-status').val();
                         d.payment_status = $('#filter-payment-status').val();
@@ -1017,6 +1048,71 @@
                 });
             }
 
+            function escapeHtml(str) {
+                if (!str) return '';
+                return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            }
+
+            function renderDependencyItemsHtml(items, isSales) {
+                if (!items || !items.length) {
+                    return '<span class="text-muted">-</span>';
+                }
+                const totalPcs = items.reduce(function (sum, it) {
+                    return sum + (parseFloat(it.quantity) || 0);
+                }, 0);
+                const countBadgeClass = isSales ? 'bg-label-danger' : 'bg-label-primary';
+                const dotClass = isSales ? 'text-danger' : 'text-warning';
+                const pillClass = isSales ? 'badge bg-label-dark' : 'dependency-item-pill';
+                const summaryHtml = items.length > 2
+                    ? `<div class="d-flex align-items-center justify-content-between mb-1 pb-1 border-bottom" style="font-size: 0.72rem;">
+                        <span class="badge ${countBadgeClass} px-1.5 py-0.5"><i class="ti ${isSales ? 'ti-shopping-bag' : 'ti-packages'} me-1"></i>${items.length} Barcodes</span>
+                        <span class="text-muted fw-semibold">${totalPcs} pcs total</span>
+                       </div>`
+                    : '';
+                const listHtml = items.map(function (it) {
+                    let barcodeText = it.barcode ? escapeHtml(it.barcode) : (it.product_name ? escapeHtml(it.product_name) : '-');
+                    let qtyLabel = it.qty_label ? it.qty_label : (it.quantity + ' pcs');
+                    return `
+                        <div class="d-flex align-items-center justify-content-between py-1 border-bottom border-light" style="font-size: 0.78rem;">
+                            <span class="me-2 text-truncate" title="${escapeHtml(it.product_name || barcodeText)}">
+                                <i class="ti ti-circle-filled ${dotClass} me-1.5" style="font-size: 6px; vertical-align: middle;"></i>
+                                <code class="fw-bold" style="color: #e83e8c; font-size: 0.78rem;">${barcodeText}</code>
+                            </span>
+                            <span class="${pillClass}" style="font-size: 0.72rem;">${qtyLabel}</span>
+                        </div>
+                    `;
+                }).join('');
+
+                return `
+                    <div class="dependency-items-container">
+                        ${summaryHtml}
+                        <div class="dependency-items-scroll" style="max-height: ${items.length > 2 ? '100px' : 'auto'}; overflow-y: ${items.length > 2 ? 'auto' : 'visible'}; padding-right: 3px;">
+                            ${listHtml}
+                        </div>
+                    </div>
+                `;
+            }
+
+            function initDependencyDataTable(tableSelector, rowCount, searchPlaceholder) {
+                if ($.fn.DataTable.isDataTable(tableSelector)) {
+                    $(tableSelector).DataTable().destroy();
+                }
+                return $(tableSelector).DataTable({
+                    paging: true,
+                    pageLength: 5,
+                    lengthChange: true,
+                    lengthMenu: [5, 10, 25],
+                    searching: true,
+                    ordering: false,
+                    info: true,
+                    responsive: false,
+                    language: {
+                        search: '',
+                        searchPlaceholder: searchPlaceholder
+                    }
+                });
+            }
+
             let pendingDeleteUrl = null;
 
             $(document).on('click', '.purchase-delete-btn', function (e) {
@@ -1025,11 +1121,6 @@
                 pendingDeleteUrl = $btn.data('url');
                 const impactUrl = $btn.data('impact-url');
                 const invoiceNo = $btn.data('invoice-no') || '';
-
-                function escapeHtml(str) {
-                    if (!str) return '';
-                    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-                }
 
                 window.showAjaxLoader();
 
@@ -1047,39 +1138,36 @@
                     $('#modalPurchaseInvoiceNo').text(invoiceNo);
 
                     if (hasTransfers && data.transfers.length) {
+                        $('#deleteTabItemTransfers').removeClass('d-none');
                         $('#modalTransfersCount').text(data.transfers.length);
                         let transferRows = data.transfers.map(function (t) {
-                            let itemsText = t.items.map(function (it) {
-                                let barcodeHtml = it.barcode ? ` <code class="ms-1">${escapeHtml(it.barcode)}</code>` : '';
-                                let qtyBadge = it.qty_label ? it.qty_label : (it.quantity + ' pcs');
-                                return `<div class="d-flex align-items-center justify-content-between py-1 border-bottom border-light"><span class="me-2"><i class="ti ti-point text-primary me-1"></i>${escapeHtml(it.product_name)}${barcodeHtml}</span><span class="badge bg-label-primary">${qtyBadge}</span></div>`;
-                            }).join('');
+                            let itemsHtml = renderDependencyItemsHtml(t.items, false);
                             return `
                                 <tr>
                                     <td><code class="fw-bold">${escapeHtml(t.transfer_no)}</code></td>
                                     <td><span class="badge bg-label-info">${escapeHtml(t.to_location)}</span></td>
-                                    <td>${itemsText}</td>
+                                    <td>${itemsHtml}</td>
                                     <td><span class="text-muted small">${escapeHtml(t.created_at)}</span></td>
                                     <td class="text-center"><span class="badge ${t.status === 'Accepted' ? 'bg-label-success' : 'bg-label-warning'}">${t.status}</span></td>
                                 </tr>
                             `;
                         }).join('');
                         $('#modalTransfersTableBody').html(transferRows);
-                        $('#modalTransfersSection').removeClass('d-none');
+                        initDependencyDataTable('#modalTransfersTable', data.transfers.length, 'Search transfers...');
                     } else {
-                        $('#modalTransfersSection').addClass('d-none');
+                        $('#deleteTabItemTransfers').addClass('d-none');
+                        if ($.fn.DataTable.isDataTable('#modalTransfersTable')) {
+                            $('#modalTransfersTable').DataTable().destroy();
+                        }
                         $('#modalTransfersTableBody').empty();
                     }
 
                     if (hasSales && data.sales.length) {
+                        $('#deleteTabItemSales').removeClass('d-none');
                         $('#modalSalesCount').text(data.sales.length);
                         let salesRows = data.sales.map(function (s) {
                             let itemsHtml = (s.matching_items && s.matching_items.length)
-                                ? s.matching_items.map(function (it) {
-                                    let bcode = it.barcode ? ` <span class="badge bg-label-secondary fs-tiny" style="font-size: 0.65rem;">${escapeHtml(it.barcode)}</span>` : '';
-                                    let qtyBadge = it.qty_label ? it.qty_label : (it.quantity + ' pcs');
-                                    return `<div><i class="ti ti-point text-danger me-1"></i>${escapeHtml(it.product_name)}${bcode} <strong class="badge bg-label-dark ms-1">${qtyBadge}</strong></div>`;
-                                }).join('')
+                                ? renderDependencyItemsHtml(s.matching_items, true)
                                 : `<span class="badge bg-label-dark">${s.items_count} pcs</span>`;
 
                             return `
@@ -1095,24 +1183,40 @@
                             `;
                         }).join('');
                         $('#modalSalesTableBody').html(salesRows);
-                        $('#modalSalesSection').removeClass('d-none');
+                        initDependencyDataTable('#modalSalesTable', data.sales.length, 'Search sales orders...');
                         $('#modalDecisionSection').removeClass('d-none');
                         $('#choiceKeepSales').prop('checked', true);
                     } else {
-                        $('#modalSalesSection').addClass('d-none');
+                        $('#deleteTabItemSales').addClass('d-none');
                         $('#modalDecisionSection').addClass('d-none');
+                        if ($.fn.DataTable.isDataTable('#modalSalesTable')) {
+                            $('#modalSalesTable').DataTable().destroy();
+                        }
                         $('#modalSalesTableBody').empty();
                     }
 
-                    if (!hasTransfers && !hasSales) {
-                        $('#modalSimpleNotice').removeClass('d-none');
-                    } else {
+                    if (hasTransfers || hasSales) {
+                        $('#deleteModalTabsWrapper').removeClass('d-none');
                         $('#modalSimpleNotice').addClass('d-none');
+
+                        if (hasTransfers) {
+                            bootstrap.Tab.getOrCreateInstance(document.getElementById('deleteTabBtnTransfers')).show();
+                        } else {
+                            bootstrap.Tab.getOrCreateInstance(document.getElementById('deleteTabBtnSales')).show();
+                        }
+                    } else {
+                        $('#deleteModalTabsWrapper').addClass('d-none');
+                        $('#modalDecisionSection').addClass('d-none');
+                        $('#modalSimpleNotice').removeClass('d-none');
                     }
 
                     const modalEl = document.getElementById('purchaseDeleteImpactModal');
                     const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
                     modal.show();
+
+                    $(modalEl).off('shown.bs.modal').on('shown.bs.modal', function () {
+                        $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust();
+                    });
                 }).fail(function () {
                     window.hideAjaxLoader();
                     toastr.error('Failed to load purchase dependency details.');
@@ -1150,6 +1254,155 @@
                     error: function (xhr) {
                         $btn.prop('disabled', false).html('<i class="ti ti-trash me-1"></i> Confirm & Delete');
                         const msg = xhr.responseJSON?.message || 'Failed to delete purchase. Please try again.';
+                        toastr.error(typeof msg === 'string' ? msg : Object.values(msg)[0][0]);
+                    }
+                });
+            });
+
+            let pendingReturnUrl = null;
+
+            $(document).on('click', '.purchase-return-btn', function (e) {
+                e.preventDefault();
+                const $btn = $(this);
+                pendingReturnUrl = $btn.data('url');
+                const impactUrl = $btn.data('impact-url');
+                const invoiceNo = $btn.data('invoice-no') || '';
+
+                window.showAjaxLoader();
+
+                $.get(impactUrl).done(function (res) {
+                    window.hideAjaxLoader();
+                    if (!res || res.status !== 'success' || !res.data) {
+                        toastr.error('Failed to analyze purchase dependencies.');
+                        return;
+                    }
+
+                    const data = res.data;
+                    const hasTransfers = data.has_transfers;
+                    const hasSales = data.has_sales;
+
+                    $('#returnModalPurchaseInvoiceNo').text(invoiceNo);
+
+                    if (hasTransfers && data.transfers.length) {
+                        $('#returnTabItemTransfers').removeClass('d-none');
+                        $('#returnModalTransfersCount').text(data.transfers.length);
+                        let transferRows = data.transfers.map(function (t) {
+                            let itemsHtml = renderDependencyItemsHtml(t.items, false);
+                            return `
+                                <tr>
+                                    <td><code class="fw-bold">${escapeHtml(t.transfer_no)}</code></td>
+                                    <td><span class="badge bg-label-info">${escapeHtml(t.to_location)}</span></td>
+                                    <td>${itemsHtml}</td>
+                                    <td><span class="text-muted small">${escapeHtml(t.created_at)}</span></td>
+                                    <td class="text-center"><span class="badge ${t.status === 'Accepted' ? 'bg-label-success' : 'bg-label-warning'}">${t.status}</span></td>
+                                </tr>
+                            `;
+                        }).join('');
+                        $('#returnModalTransfersTableBody').html(transferRows);
+                        initDependencyDataTable('#returnModalTransfersTable', data.transfers.length, 'Search transfers...');
+                    } else {
+                        $('#returnTabItemTransfers').addClass('d-none');
+                        if ($.fn.DataTable.isDataTable('#returnModalTransfersTable')) {
+                            $('#returnModalTransfersTable').DataTable().destroy();
+                        }
+                        $('#returnModalTransfersTableBody').empty();
+                    }
+
+                    if (hasSales && data.sales.length) {
+                        $('#returnTabItemSales').removeClass('d-none');
+                        $('#returnModalSalesCount').text(data.sales.length);
+                        let salesRows = data.sales.map(function (s) {
+                            let itemsHtml = (s.matching_items && s.matching_items.length)
+                                ? renderDependencyItemsHtml(s.matching_items, true)
+                                : `<span class="badge bg-label-dark">${s.items_count} pcs</span>`;
+
+                            return `
+                                <tr>
+                                    <td><code class="fw-bold">${escapeHtml(s.order_no)}</code></td>
+                                    <td>${escapeHtml(s.customer_name)}</td>
+                                    <td><span class="badge bg-label-secondary">${escapeHtml(s.location_name)}</span></td>
+                                    <td>${itemsHtml}</td>
+                                    <td><span class="text-muted small">${escapeHtml(s.created_at)}</span></td>
+                                    <td class="text-end fw-bold text-dark text-nowrap">${s.final_amount}</td>
+                                    <td class="text-center"><span class="badge ${s.payment_status === 'Paid' ? 'bg-label-success' : (s.payment_status === 'Partially Paid' ? 'bg-label-primary' : 'bg-label-warning')}">${s.payment_status}</span></td>
+                                </tr>
+                            `;
+                        }).join('');
+                        $('#returnModalSalesTableBody').html(salesRows);
+                        initDependencyDataTable('#returnModalSalesTable', data.sales.length, 'Search sales orders...');
+                    } else {
+                        $('#returnTabItemSales').addClass('d-none');
+                        if ($.fn.DataTable.isDataTable('#returnModalSalesTable')) {
+                            $('#returnModalSalesTable').DataTable().destroy();
+                        }
+                        $('#returnModalSalesTableBody').empty();
+                    }
+
+                    if (hasTransfers || hasSales) {
+                        $('#returnModalTabsWrapper').removeClass('d-none');
+                        $('#returnModalDecisionSection').removeClass('d-none');
+                        $('#choiceReturnPurchaseOnly').prop('checked', true);
+                        $('#returnModalSimpleNotice').addClass('d-none');
+
+                        if (hasTransfers) {
+                            bootstrap.Tab.getOrCreateInstance(document.getElementById('returnTabBtnTransfers')).show();
+                        } else {
+                            bootstrap.Tab.getOrCreateInstance(document.getElementById('returnTabBtnSales')).show();
+                        }
+                    } else {
+                        $('#returnModalTabsWrapper').addClass('d-none');
+                        $('#returnModalDecisionSection').addClass('d-none');
+                        $('#returnModalSimpleNotice').removeClass('d-none');
+                    }
+
+                    const modalEl = document.getElementById('purchaseReturnImpactModal');
+                    const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+                    modal.show();
+
+                    $(modalEl).off('shown.bs.modal').on('shown.bs.modal', function () {
+                        $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust();
+                    });
+                }).fail(function () {
+                    window.hideAjaxLoader();
+                    toastr.error('Failed to load purchase dependency details.');
+                });
+            });
+
+            $(document).on('shown.bs.tab', '#deleteImpactTabs button, #returnImpactTabs button, button[data-bs-toggle="pill"], button[data-bs-toggle="tab"]', function () {
+                $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust();
+            });
+
+            $(document).on('click', '#modalConfirmReturnBtn', function (e) {
+                e.preventDefault();
+                if (!pendingReturnUrl) return;
+
+                const returnType = $('input[name="return_type_choice"]:checked').val() || 'purchase_only';
+                const $btn = $(this);
+                $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-1"></span> Processing Return...');
+
+                $.ajax({
+                    url: pendingReturnUrl,
+                    type: 'POST',
+                    data: {
+                        _token: $('meta[name="csrf-token"]').attr('content'),
+                        return_type: returnType
+                    },
+                    success: function (res) {
+                        $btn.prop('disabled', false).html('<i class="ti ti-rotate me-1"></i> Confirm & Return');
+                        const modalEl = document.getElementById('purchaseReturnImpactModal');
+                        const modal = bootstrap.Modal.getInstance(modalEl);
+                        if (modal) modal.hide();
+
+                        if (res.status === 'success') {
+                            toastr.success(res.message);
+                            window.refreshTable();
+                        } else {
+                            toastr.error(res.message || 'Something went wrong.');
+                        }
+                    },
+                    error: function (xhr) {
+                        $btn.prop('disabled', false).html('<i class="ti ti-rotate me-1"></i> Confirm & Return');
+                        const msg = xhr.responseJSON?.message || 'Failed to return purchase. Please try again.';
                         toastr.error(typeof msg === 'string' ? msg : Object.values(msg)[0][0]);
                     }
                 });

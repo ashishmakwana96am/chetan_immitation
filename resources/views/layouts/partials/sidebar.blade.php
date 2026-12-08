@@ -23,8 +23,9 @@
   <ul class="menu-inner py-1" id="menuInnerList">
 
     @php
+      use Illuminate\Support\Facades\Cache;
       try {
-          $modules = \Illuminate\Support\Facades\Cache::remember('admin_sidebar_modules', 3600, function () {
+          $modules = Cache::remember('admin_sidebar_modules', 3600, function () {
               return \App\Models\Module::whereNull('parent_id')->with('children')->orderBy('sort_order')->get();
           });
       } catch (\Exception $e) {
@@ -81,7 +82,7 @@
                       try {
                           $authUser = auth()->user();
                           $pendingSalesCacheKey = 'admin_sidebar_pending_sales_count_' . ($authUser->location_id && !$authUser->hasRole('super-admin') ? $authUser->location_id : 'all');
-                          $pendingSalesCount = \Illuminate\Support\Facades\Cache::remember($pendingSalesCacheKey, 30, function () use ($authUser) {
+                          $pendingSalesCount = Cache::remember($pendingSalesCacheKey, 30, function () use ($authUser) {
                               return \App\Models\Order::where('status', 1)
                                   ->when(
                                       $authUser->location_id && !$authUser->hasRole('super-admin'),
@@ -100,7 +101,7 @@
                   @if($child->route === 'admin.contact-inquiries.index')
                     @php
                       try {
-                          $todayInquiriesCount = \Illuminate\Support\Facades\Cache::remember('admin_sidebar_today_inquiries_count_' . today()->toDateString(), 30, function () {
+                          $todayInquiriesCount = Cache::remember('admin_sidebar_today_inquiries_count_' . today()->toDateString(), 30, function () {
                               return \App\Models\ContactInquiry::whereDate('created_at', today())->count();
                           });
                       } catch (\Exception $e) {
@@ -117,7 +118,7 @@
                           $authUser = auth()->user();
                           $isTransferRestricted = $authUser->location_id && !$authUser->hasRole('super-admin');
                           $pendingTransfersCacheKey = 'admin_sidebar_pending_transfers_count_' . ($isTransferRestricted ? $authUser->location_id : 'all');
-                          $pendingTransfersCount = \Illuminate\Support\Facades\Cache::remember($pendingTransfersCacheKey, 30, function () use ($authUser, $isTransferRestricted) {
+                          $pendingTransfersCount = Cache::remember($pendingTransfersCacheKey, 30, function () use ($authUser, $isTransferRestricted) {
                               return \App\Models\PurchaseBill::where('status', \App\Models\PurchaseBill::STATUS_PENDING)
                                   ->when($isTransferRestricted, function ($q) use ($authUser) {
                                       $q->where(function ($sub) use ($authUser) {
@@ -139,7 +140,7 @@
                           $authUser = auth()->user();
                           $isBtRestricted = $authUser->location_id && !$authUser->hasRole('super-admin');
                           $pendingBtCacheKey = 'admin_sidebar_pending_bt_count_' . ($isBtRestricted ? $authUser->location_id : 'all');
-                          $pendingBtCount = \Illuminate\Support\Facades\Cache::remember($pendingBtCacheKey, 30, function () use ($authUser, $isBtRestricted) {
+                          $pendingBtCount = Cache::remember($pendingBtCacheKey, 30, function () use ($authUser, $isBtRestricted) {
                               return \App\Models\BranchBalanceTransfer::where('status', \App\Models\BranchBalanceTransfer::STATUS_PENDING)
                                   ->when($isBtRestricted, function ($q) use ($authUser) {
                                       $q->where(function ($sub) use ($authUser) {
